@@ -3,7 +3,7 @@
 > 基于 **LangGraph** 编排、**MCP（Model Context Protocol）** 统一工具接入的多智能体旅行助手。
 > 用户输入自然语言，系统识别意图后路由到对应 Agent，经由 MCP 工具调用高德地图、12306、Tavily 搜索与本地 RAG 知识库，最终生成完整的出行方案。
 
-本仓库 `mcp-v1` 分支为 **MCP 重构版**（`project_mcp`），旧版基于 `agents/ + mcp_server/` 的实现保留在 `master` 分支。
+本仓库 `mcp-v1.0` 分支为 **MCP 重构版**，并已完成 Agent 层与 MCP 服务端层的目录拆分；旧版实现保留在 `mcp-v0.1` 分支。
 
 ---
 
@@ -30,47 +30,61 @@
 
 ```mermaid
 flowchart LR
-    U[用户 / Web UI] -->|HTTP · SSE| API[FastAPI<br/>frontend_api.py]
-    API --> WF[LangGraph 工作流<br/>MCP/workflow/graph.py]
+    U[用户 / Web UI] -->|HTTP · SSE| API[FastAPI<br/>app/api/app.py]
+    API --> WF[LangGraph 工作流<br/>app/workflow/graph.py]
     WF --> A1[IntentAgent]
     WF --> A2[SearchAgent]
     WF --> A3[RouteAgent]
     WF --> A4[RAGAgent]
     WF --> A5[TravelAgent]
-    A2 & A3 & A4 & A5 --> AD[MCPAdapter<br/>MCP/integration/tool_adapter.py]
-    AD -->|同进程直连 / Streamable HTTP| MCP[MCP Server<br/>MCP/protocol/server.py]
-    MCP --> AMAP[高德地图 API]
-    MCP --> T123[12306 火车查询]
-    MCP --> TV[Tavily 搜索]
-    MCP --> RAG[Chroma + bge-m3 本地向量库]
-    API --> MEM[会话记忆<br/>memory/ + data/memory]
+    A1 & A2 & A3 & A4 & A5 --> AD[MCPAdapter<br/>app/mcp/adapter.py]
+    AD -->|同进程直连 / Streamable HTTP| MCP[MCP Server<br/>mcp_server/app.py]
+    MCP --> TOOLS[tools/ · prompts/ · resources/]
+    TOOLS --> PLAT[providers/<br/>amap · train12306 · rag]
+    PLAT --> AMAP[高德地图 API]
+    PLAT --> T123[12306 技能脚本]
+    PLAT --> TV[Tavily 搜索]
+    PLAT --> RAG[Chroma + bge-m3 本地向量库]
+    API --> MEM[会话记忆<br/>app/memory/ + data/memory]
 ```
 
+- **分层边界**：`app/`（Agent 应用层）只经 `app/mcp/` 的适配器调用工具，不直接访问高德 / 12306 / Tavily；`mcp_server/`（MCP 服务端层）不认识 Agent；两层共用 `config/`（配置、日志、纯格式化工具）。
 - **MCP 连接有两种模式**：`MCP_HTTP_URL` 为空（默认）时与 MCP Server **同进程直连**，无需额外启动服务；填 `http://127.0.0.1:9000/mcp` 则改为远程 **Streamable HTTP** 模式，可先启动 `start_mcp.bat`。
-- **LLM 唯一入口**：所有 Agent 通过 `MCP/core/llm_client.py` 的 `LLMClientFactory` 使用 `.env` 中的 `CHATGPT_FREE_*`（OpenAI 兼容接口）。
+- **LLM 唯一入口**：所有 Agent 通过 `app/llm/client.py` 的 `LLMClientFactory` 使用 `.env` 中的 `CHATGPT_FREE_*`（OpenAI 兼容接口）。
+- **全部工具走 MCP**：搜索、路线规划、RAG、逆地理编码均由 `mcp_server/tools/` 暴露，Agent 与 FastAPI 不再绕过 MCP 直连第三方 SDK。
 
 ---
 
 ## 📁 目录结构
 
 ```text
-langgraph_demo (分支 mcp-v1)
-├── main.py                    # 命令行入口（单次运行示例）
-├── frontend_api.py            # FastAPI 服务：REST + SSE + 静态页面
-├── start_mcp.bat              # Windows 一键启动 MCP 服务（/mcp）
-├── web/index.html             # 前端单页（挂载到 /ui）
-├── memory/                    # 会话记忆模块（JSON 存储 + REST 路由）
-├── instruction/               # 项目报告与说明文档
-├── data/memory/               # 会话 JSON（运行时生成，已被 git 忽略）
-└── MCP/
-    ├── config/settings.py     # 配置层：pydantic-settings 读取 .env
-    ├── core/                  # LLM 客户端工厂、日志
-    ├── agents/specialized/    # 意图 / 搜索 / 路线 / RAG / 综合规划 Agent
-    ├── workflow/              # LangGraph 图定义与状态
-    ├── protocol/              # MCP 服务端 (server.py) / 客户端 (client.py)
-    ├── integration/           # MCPAdapter：MCP 工具 → LangChain Tool
-    ├── tool_amap/             # 高德地图、路线规划、12306 爬取、工具函数
-    └── tool_rag/              # 本地嵌入 + Chroma RAG（mymodel/、rag_db/ 已被忽略）
+langgraph_demo (分支 mcp-v1.0)
+├── app/                           # 🧠 Agent / 应用层
+│   ├── cli.py                     # 命令行入口（原 main.py 实现）
+│   ├── api/app.py                 # FastAPI：REST + SSE + 静态页面
+│   ├── agents/                    # 意图 / 搜索 / 路线 / RAG / 综合规划 Agent
+│   ├── workflow/                  # LangGraph 图定义与状态
+│   ├── memory/                    # 会话记忆（JSON 存储 + REST 路由）
+│   ├── llm/client.py              # LLMClientFactory
+│   └── mcp/                       # 消费端：client.py + adapter.py
+├── mcp_server/                    # 🔌 MCP 服务端层（不依赖 app）
+│   ├── __main__.py · app.py       # 启动入口与 FastMCP 装配
+│   ├── tools/                     # 9 个 MCP 工具（一工具一模块）
+│   ├── prompts.py · resources.py  # 2 个 Prompt + 1 个 Resource
+│   ├── services/                  # route_planner.py 等工具编排逻辑
+│   └── providers/                 # 外部能力适配器
+│       ├── amap/                  # 高德客户端与校验器
+│       ├── train12306/            # 12306 适配器 + skill/（技能脚本与车站数据）
+│       └── rag/                   # 本地嵌入 + Chroma RAG
+├── config/                        # 双层共用：config.py · logging.py · formatting.py
+├── data/                          # 运行时数据：memory/ · rag_db/ · models/（均被忽略）
+├── logs/                          # 运行日志（被忽略）
+├── web/index.html                 # 前端单页（挂载到 /ui）
+├── scripts/legacy/                # 归档的旧一次性脚本
+├── tests/                         # 边界测试、工具契约测试与联网冒烟脚本
+├── main.py · frontend_api.py      # 兼容入口垫片（保留原启动命令）
+├── start_mcp.bat                  # Windows 启动远程 MCP 服务
+└── instruction/                   # 项目报告与说明文档
 ```
 
 ---
@@ -80,7 +94,7 @@ langgraph_demo (分支 mcp-v1)
 ### 1. 克隆
 
 ```bash
-git clone -b mcp-v1 git@github.com:koishi-1433/langgraph_demo.git
+git clone -b mcp-v1.0 git@github.com:koishi-1433/langgraph_demo.git
 cd langgraph_demo
 ```
 
@@ -133,8 +147,8 @@ TAVILY_MAX_RESULTS=5
 # ===== RAG（可选）=====
 RAG_ENABLED=true
 EMBEDDING_MODEL=bge-m3
-EMBEDDING_MODEL_DIR=MCP/tool_rag/mymodel
-RAG_PERSIST_DIR=MCP/tool_rag/rag_db
+EMBEDDING_MODEL_DIR=data/models
+RAG_PERSIST_DIR=data/rag_db
 RAG_TOP_K=4
 RAG_MAX_DISTANCE=1.10
 RAG_CHUNK_SIZE=500
@@ -149,10 +163,10 @@ LOG_LEVEL=INFO
 RAG 只使用**本地**嵌入模型，不会联网下载。默认读取：
 
 ```text
-MCP/tool_rag/mymodel/bge-m3/BAAI/bge-m3/   # 需包含 config.json 等模型文件
+data/models/bge-m3/BAAI/bge-m3/   # 需包含 config.json 等模型文件
 ```
 
-也支持别名 `bce` → `MCP/tool_rag/mymodel/bce/maidalun/bce-embedding-base_v1`。
+也支持别名 `bce` → `data/models/bce/maidalun/bce-embedding-base_v1`。
 如需放到别处，设置 `EMBEDDING_MODEL_DIR` 即可（相对路径按项目根解析）。
 模型目录不完整时 RAG 工具会直接报错，其余能力不受影响。
 
@@ -178,7 +192,7 @@ python main.py
 
 ```bash
 start_mcp.bat
-# 等价于：python -X utf8 MCP/protocol/server.py
+# 等价于：python -X utf8 -m mcp_server
 ```
 
 服务端点为 `http://127.0.0.1:9000/mcp`。在 `.env` 中设置
@@ -198,6 +212,7 @@ start_mcp.bat
 | `rag_query` | 语义检索知识库，返回带距离的相关片段 | `question`, `k` |
 | `rag_stats` | 查看集合、分块数等统计信息 | — |
 | `rag_clear` | 清空知识库（需显式确认） | `confirm` |
+| `reverse_geocode` | 坐标（`lng,lat`）→ 城市 / 区县 / 结构化地址 | `location` |
 
 ---
 
@@ -231,8 +246,8 @@ flowchart LR
     I -->|travel| T[travel<br/>路线 + 搜索 + RAG] --> E
 ```
 
-- `route` 由 `RouteAgent` 解析起终点并调用 `route_planning`，缺失终点时会结合 GPS / 对话上下文补全。
-- `search` 检索后用 `RAGAgent` 写入知识库并基于片段回答。
+- `route` 由 `RouteAgent` 解析起终点并调用 `route_planning`，缺失终点时会结合 GPS（经 `reverse_geocode` 工具）/ 对话上下文补全。
+- `search` 经 MCP `web_search` 检索攻略并生成结果，随后由 `RAGAgent` 写入知识库并基于片段回答。
 - `travel` 并发执行「攻略搜索 + 路线规划」，再由 `TravelAgent` 汇总为完整方案并做内容校验。
 
 ---
@@ -250,15 +265,15 @@ flowchart LR
 | `TAVILY_MAX_RESULTS` | | `5` | 单次搜索结果数 |
 | `RAG_ENABLED` | | `true` | 关闭后 `rag_*` 工具返回 disabled，工作流自动跳过检索 |
 | `EMBEDDING_MODEL` | | `bge-m3` | 本地模型别名（`bge-m3` / `bce`） |
-| `EMBEDDING_MODEL_DIR` | | `MCP/tool_rag/mymodel` | 模型根目录 |
-| `RAG_PERSIST_DIR` | | `MCP/tool_rag/rag_db` | Chroma 持久化目录 |
+| `EMBEDDING_MODEL_DIR` | | `data/models` | 模型根目录 |
+| `RAG_PERSIST_DIR` | | `data/rag_db` | Chroma 持久化目录 |
 | `RAG_COLLECTION_NAME` | | `travel_knowledge` | 集合名 |
 | `RAG_TOP_K` | | `4` | 检索片段数 |
 | `RAG_MAX_DISTANCE` | | `1.10` | 归一化向量的 L2 距离上限（约等于余弦相似度 ≥ 0.4） |
 | `RAG_CHUNK_SIZE` / `RAG_CHUNK_OVERLAP` | | `500` / `80` | 切块参数 |
 | `MCP_HTTP_URL` | | 空 | 空 = 同进程直连；非空 = 远程 Streamable HTTP |
 | `MCP_HTTP_HOST` / `MCP_HTTP_PORT` | | `0.0.0.0` / `9000` | 独立 MCP 服务监听地址 |
-| `LOG_LEVEL` | | `INFO` | 日志级别（`MCP/logs/app.log`） |
+| `LOG_LEVEL` | | `INFO` | 日志级别（`logs/app.log`） |
 
 ---
 
@@ -267,9 +282,9 @@ flowchart LR
 | 路径 | 内容 | 是否入库 |
 |---|---|---|
 | `data/memory/*.json` | 会话历史与索引（运行时生成） | ❌ 已忽略 |
-| `MCP/tool_rag/rag_db/` | Chroma 向量库 | ❌ 已忽略 |
-| `MCP/tool_rag/mymodel/` | 本地嵌入模型权重（数 GB） | ❌ 已忽略 |
-| `MCP/logs/` | 运行日志 | ❌ 已忽略 |
+| `data/rag_db/` | Chroma 向量库 | ❌ 已忽略 |
+| `data/models/` | 本地嵌入模型权重（数 GB） | ❌ 已忽略 |
+| `logs/` | 运行日志 | ❌ 已忽略 |
 
 ---
 

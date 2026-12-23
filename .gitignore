@@ -4,9 +4,14 @@ logs/
 .idea/
 
 # RAG 运行时产物与本地模型权重（体积大，勿提交）
-MCP/tool_rag/rag_db/
-MCP/tool_rag/mymodel/
+data/rag_db/
+data/models/
+data/vectorstore/
 
 # 会话记忆与验收临时产物（运行时生成，勿提交）
 data/memory/*.json
 _acceptance/
+
+# 测试与本地助手工作区（运行时产物，勿提交）
+.pytest_cache/
+.workbuddy/
