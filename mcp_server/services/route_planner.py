@@ -465,7 +465,7 @@ class RoutePlanner:
                 minutes = int(parts[1])
                 return hours * 60 + minutes
             return 0
-        except:
+        except (ValueError, IndexError):
             return 0
 
     def _format_train_detail(self, train_info: dict) -> str:

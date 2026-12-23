@@ -2,8 +2,9 @@
 from fastmcp import FastMCP
 
 from config.settings import settings
+from mcp_server import __version__
 
 mcp = FastMCP(
     settings.MCP_SERVER_NAME,
-    version="2.0.0",
+    version=__version__,
 )

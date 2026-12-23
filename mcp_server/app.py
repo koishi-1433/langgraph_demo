@@ -1,6 +1,7 @@
 """MCP 服务端装配与启动入口：注册 tools / prompts / resources。"""
 import asyncio
 
+from mcp_server import __version__
 from mcp_server.instance import mcp
 from config.settings import settings
 from config.logging import get_logger
@@ -13,20 +14,26 @@ from mcp_server import tools as _tools  # noqa: F401,E402
 logger = get_logger(__name__)
 
 
-async def run_mcp_http(host: str = "0.0.0.0", port: int = 9000,
+async def run_mcp_http(host: str | None = None, port: int | None = None,
                        transport: str = "streamable-http"):
-    """以 Streamable HTTP 模式运行 MCP 服务（端点 /mcp）。"""
+    """以 Streamable HTTP 模式运行 MCP 服务（端点 /mcp），地址默认取 settings。"""
+    host = host or settings.MCP_HTTP_HOST
+    port = port if port is not None else settings.MCP_HTTP_PORT
     endpoint = "/mcp" if transport == "streamable-http" else "/sse"
+
+    tools = [t.name for t in await mcp.list_tools()]
+    prompts = [p.name for p in await mcp.list_prompts()]
+    resources = [str(r.uri) for r in await mcp.list_resources()]
+
     logger.info("=" * 60)
-    logger.info(f"🚀 MCP 服务器 ({transport}) v2.1")
+    logger.info(f"🚀 MCP 服务器 ({transport}) v{__version__}")
     logger.info(f"   名称: {settings.MCP_SERVER_NAME}")
     logger.info(f"   MCP 端点: http://{host}:{port}{endpoint}")
     logger.info("=" * 60)
-    logger.info("已注册: 5 tools, 2 prompts, 1 resource")
-    logger.info("  tools: web_search, route_planning, validate_travel_content, format_sources,")
-    logger.info("         reverse_geocode")
-    logger.info("  prompts: search_prompt, route_prompt")
-    logger.info("  resources: travel://standards")
+    logger.info(f"已注册: {len(tools)} tools, {len(prompts)} prompts, {len(resources)} resources")
+    logger.info(f"  tools: {', '.join(tools)}")
+    logger.info(f"  prompts: {', '.join(prompts)}")
+    logger.info(f"  resources: {', '.join(resources)}")
     logger.info("=" * 60)
 
     await mcp.run_async(

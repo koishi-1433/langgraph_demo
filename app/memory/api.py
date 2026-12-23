@@ -1,5 +1,4 @@
 """会话记忆的 REST 路由。"""
-import json
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from typing import Optional, List

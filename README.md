@@ -44,7 +44,7 @@ flowchart LR
 ```
 
 - **分层边界**：`app/`（Agent 应用层）只经 `app/mcp/` 的适配器调用工具，不直接访问高德 / 12306 / Tavily；`mcp_server/`（MCP 服务端层）不依赖 `app`；两层共用 `config/`（配置、日志、纯格式化工具）。
-- **MCP 连接有两种模式**：`MCP_HTTP_URL` 为空（默认）时与 MCP Server **同进程直连**，无需额外启动服务；填 `http://127.0.0.1:9000/mcp` 则走远程 **Streamable HTTP** 模式，可先启动 `start_mcp.bat`。
+- **MCP 连接默认走 Streamable HTTP**：`.env` 中 `MCP_HTTP_URL=http://127.0.0.1:9000/mcp`，运行主程序前先启动独立 MCP 服务 `start_mcp.bat`；把 `MCP_HTTP_URL` 留空则回退为同进程直连，无需额外启动服务。
 - **LLM 唯一入口**：所有 Agent 通过 `app/llm/client.py` 的 `LLMClientFactory` 使用 `.env` 中的 `CHATGPT_FREE_*`（OpenAI 兼容接口）。
 - **全部工具走 MCP**：搜索、路线规划、内容校验、来源整理、逆地理编码均由 `mcp_server/tools/` 暴露。
 
@@ -157,15 +157,16 @@ python main.py
 
 `main.py` 里可直接修改 `user_input` 观察工作流输出。
 
-**方式 C：独立 MCP 服务（可选）**
+**方式 C：独立 MCP 服务（Streamable HTTP 模式必需）**
 
 ```bash
 start_mcp.bat
 # 等价于：python -X utf8 -m mcp_server
 ```
 
-服务端点为 `http://127.0.0.1:9000/mcp`。在 `.env` 中设置
-`MCP_HTTP_URL=http://127.0.0.1:9000/mcp` 后，主程序会切换为远程 MCP 模式。
+`start_mcp.bat` 会优先使用项目内 `.venv` / `venv`，其次当前 conda 环境，最后回退 PATH 中的 `python`；需已安装 `fastmcp` 等依赖。
+
+服务端点为 `http://127.0.0.1:9000/mcp`，与 `.env` 中 `MCP_HTTP_URL` 一致。远程模式下主程序（方式 A / B）依赖该服务先启动；若把 `MCP_HTTP_URL` 留空，则回退为同进程直连，无需单独启动。
 
 ---
 
@@ -228,7 +229,7 @@ flowchart LR
 | `AMAP_API_KEY` | 是 | — | 高德地图 Web 服务密钥 |
 | `TAVILY_API_KEY` | 是 | — | Tavily 搜索密钥 |
 | `TAVILY_MAX_RESULTS` | | `5` | 单次搜索结果数 |
-| `MCP_HTTP_URL` | | 空 | 空 = 同进程直连；非空 = 远程 Streamable HTTP |
+| `MCP_HTTP_URL` | | `http://127.0.0.1:9000/mcp` | 远程 Streamable HTTP 端点；留空 = 同进程直连 |
 | `MCP_HTTP_HOST` / `MCP_HTTP_PORT` | | `0.0.0.0` / `9000` | 独立 MCP 服务监听地址 |
 | `LOG_LEVEL` | | `INFO` | 日志级别（`logs/app.log`） |
 

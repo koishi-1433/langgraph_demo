@@ -9,4 +9,6 @@ _acceptance/
 
 # 测试与本地助手工作区（运行时产物，勿提交）
 .pytest_cache/
+.ruff_cache/
+.coverage
 .workbuddy/

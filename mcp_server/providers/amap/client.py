@@ -351,7 +351,7 @@ class UnifiedAMapClient:
             lng, lat = location.split(",")
             float(lng.strip())
             float(lat.strip())
-        except:
+        except ValueError:
             logger.error(f"坐标格式无效: {location}")
             return None
 

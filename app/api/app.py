@@ -3,7 +3,7 @@
 import json
 import os
 import asyncio
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import StreamingResponse
@@ -54,7 +54,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     try:
         logger.info("正在初始化工作流...")
 
-        mcp_adapter = get_mcp_adapter()
         workflow_instance = TravelPlanWorkflow()
 
         await workflow_instance.__aenter__()

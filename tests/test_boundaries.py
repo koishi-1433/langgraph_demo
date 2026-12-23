@@ -58,5 +58,4 @@ def test_runtime_paths_are_anchored_to_project_root():
     from config.settings import PROJECT_ROOT, settings
 
     assert settings.BASE_DIR == PROJECT_ROOT
-    assert settings.MCP_SERVER_SCRIPT == str(PROJECT_ROOT / "mcp_server" / "app.py")
     assert settings.LOG_FILE == str(PROJECT_ROOT / "logs" / "app.log")

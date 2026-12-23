@@ -1,6 +1,5 @@
 """搜索智能体：经 MCP 的 web_search 获取原料，再由 LLM 生成旅游攻略。"""
 from datetime import datetime
-from typing import Optional
 
 from app.llm.client import LLMClientFactory
 from config.logging import get_logger

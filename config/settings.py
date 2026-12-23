@@ -32,16 +32,11 @@ class Settings(BaseSettings):
 
     # MCP 服务
     BASE_DIR: ClassVar[Path] = PROJECT_ROOT
-    MCP_SERVER_SCRIPT: str = str(PROJECT_ROOT / "mcp_server" / "app.py")
     MCP_SERVER_NAME: str = "route_mcp"
     MCP_HTTP_HOST: str = "0.0.0.0"
     MCP_HTTP_PORT: int = 9000
     # 空 = 同进程直连；非空 = 远程 MCP 端点（如 http://127.0.0.1:9000/mcp）
     MCP_HTTP_URL: str = ""
-
-    # 工作流
-    MAX_REVIEW_ITERATIONS: int = 3
-    REVIEW_PASS_SCORE: int = 75
 
     model_config = SettingsConfigDict(
         env_file=str(ENV_FILE),

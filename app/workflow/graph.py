@@ -1,7 +1,6 @@
 """LangGraph 工作流：意图识别 → chat / search / route / travel。"""
 import re
 import asyncio
-import json
 from typing import Literal
 
 from langgraph.graph import StateGraph, END
@@ -311,7 +310,7 @@ class TravelPlanWorkflow:
                 try:
                     lat = float(parts[0].strip())
                     lng = float(parts[1].strip())
-                except:
+                except ValueError:
                     lat, lng = None, None
 
         res = await self.route_agent.plan_route(
@@ -325,8 +324,6 @@ class TravelPlanWorkflow:
         if res.success:
             res_content = res.content
             route_dict = res_content.get("route_result", {})
-            segments = res_content.get("segments", [])
-            actual_mode = res_content.get("actual_mode", route_dict.get("transport_mode", ""))
 
             train_text = self._generate_train_schemes(route_dict)
 
@@ -420,7 +417,7 @@ class TravelPlanWorkflow:
             if destination in ["未知", ""]:
                 return ""
             return destination
-        except:
+        except Exception:
             return ""
 
     def _route_by_intent(self, state: WorkflowState) -> Literal["chat", "route", "search", "travel"]:

@@ -1,7 +1,6 @@
 """命令行入口：建立 MCP 连接并运行一次工作流。"""
 import asyncio
 
-from config.settings import settings
 from config.logging import get_logger
 from app.mcp.adapter import get_mcp_adapter
 from app.workflow.graph import TravelPlanWorkflow
