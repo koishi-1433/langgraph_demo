@@ -11,10 +11,6 @@ EXPECTED_TOOLS = [
     "route_planning",
     "validate_travel_content",
     "format_sources",
-    "rag_add_document",
-    "rag_query",
-    "rag_stats",
-    "rag_clear",
     "reverse_geocode",
 ]
 

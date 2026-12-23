@@ -22,10 +22,6 @@ class WorkflowState(TypedDict):
     # 路线结果：存放plan_route返回的结果
     route_results: Optional[str]
 
-    # RAG 检索结果：rag_text 是可直接拼接的补充文本，rag_results 为结果快照
-    rag_text: Optional[str]
-    rag_results: Optional[str]
-
     # 数据质量标注（DEF-04）：travel 链路透传，供 /chat 响应与前端展示
     data_quality: Optional[str]
     is_realtime: Optional[bool]

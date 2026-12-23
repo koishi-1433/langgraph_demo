@@ -323,7 +323,7 @@ async def get_intents():
             {
                 "id": "travel",
                 "name": "🌍 综合规划",
-                "description": "结合路线规划 + 旅游攻略 + RAG智能问答的完整旅行方案",
+                "description": "结合路线规划 + 旅游攻略的完整旅行方案",
                 "example": "北京到上海的路线，顺便推荐旅游攻略",
             },
         ]

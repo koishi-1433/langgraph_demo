@@ -1,9 +1,7 @@
 """
 workflow - 多智能体（统一 MCPAdapter 版）
-Search / Route / Travel / RAG 均经同一个 MCPAdapter 调用 MCP 工具，
+Search / Route / Travel 均经同一个 MCPAdapter 调用 MCP 工具，
 连接由 workflow 生命周期管理；Agent 不直接访问任何第三方 API。
-RAG 使用服务端本地 bge-m3 嵌入 + Chroma 持久化知识库，
-搜索攻略先入库，再用用户原始问题检索并把片段追加到最终输出。
 """
 import re
 import asyncio
@@ -17,7 +15,6 @@ from app.agents.intent_recognizer import IntentRecognition
 from app.agents.search_agent import Search
 from app.agents.route_agent import RouteAgent
 from app.agents.travel_agent import TravelAgent
-from app.agents.rag_agent import RAGAgent
 
 from app.llm.client import LLMClientFactory
 from config.logging import get_logger
@@ -63,7 +60,6 @@ class TravelPlanWorkflow:
     旅游规划工作流 v3.1
     - Search: 通过统一 MCPAdapter 调用 web_search 工具
     - Route:  通过统一 MCPAdapter 调用 route_planning 工具
-    - RAG:    通过统一 MCPAdapter 调用 rag_* 工具，检索结果追加到最终输出
     - Travel: 协调 Search + Route，整合输出
     """
 
@@ -97,8 +93,6 @@ class TravelPlanWorkflow:
             self.route_agent = RouteAgent(mcp_adapter=self.mcp_adapter)
             self.travel_agent = TravelAgent(mcp_adapter=self.mcp_adapter)
 
-            self.rag_agent = RAGAgent(mcp_adapter=self.mcp_adapter)
-
             self.graph = self._build_graph()
             return self
 
@@ -126,7 +120,6 @@ class TravelPlanWorkflow:
         workflow.add_node("intent_recognition", self._intent_recognition_node)
         workflow.add_node("chat_response", self._chat_response_node)
         workflow.add_node("search", self._search_node)
-        workflow.add_node("rag", self._rag_node)
         workflow.add_node("route", self._find_route_node)
         workflow.add_node("travel", self._travel_node)
 
@@ -144,8 +137,7 @@ class TravelPlanWorkflow:
         )
 
         workflow.add_edge("chat_response", END)
-        workflow.add_edge("search", "rag")
-        workflow.add_edge("rag", END)
+        workflow.add_edge("search", END)
         workflow.add_edge("route", END)
         workflow.add_edge("travel", END)
 
@@ -214,69 +206,6 @@ class TravelPlanWorkflow:
             logger.error(error_msg)
 
         state["execution_path"].append("search")
-        return state
-
-    async def _rag_node(self, state: WorkflowState) -> WorkflowState:
-        """RAG 节点：先检索历史知识 → 再把本篇攻略入库 → 把命中片段追加到最终输出。
-
-        设计原则（与数据真实性一致）：
-        - 检索片段是原文直出，不经过 LLM 改写，避免编造；
-        - 先检索后入库，避免刚入库的本篇攻略被自己检索出来造成重复回显（OBS-01）；
-          本篇仍会入库，供后续会话 / 跨目的地复用；
-        - 入库/检索任何失败都只记日志并降级，不覆盖、不破坏已有攻略；
-        - 无相关片段时保持原输出，不追加空章节。
-        """
-        logger.info("=" * 50)
-        logger.info("执行节点：RAG 知识库检索（tool_rag / 本地 bge-m3 + Chroma）")
-
-        state["rag_text"] = None
-        state["rag_results"] = None
-
-        if state.get("error"):
-            logger.info("上游搜索失败，跳过 RAG 检索")
-            state["execution_path"].append("rag:skipped")
-            return state
-
-        search_info = state.get("search_results") or {}
-        if not isinstance(search_info, dict):
-            search_info = {}
-        search_article = search_info.get("article")
-        destination = search_info.get("destination", "") or ""
-
-        # 1) 先用用户原始问题检索「已有」知识（本篇尚未入库，不会自命中）
-        response = await self.rag_agent.retrieve_rag(state["user_input"])
-
-        # 2) 检索后再把本篇攻略入库（确定性 ID，重复写入不产生重复块）
-        if search_article:
-            index_res = await self.rag_agent.load_search_to_temp(
-                search_article, source=destination
-            )
-            if not index_res.success:
-                logger.warning(f"知识库入库失败（不影响主流程）: {index_res.error}")
-
-        # 3) 处理检索结果
-
-        if not response.success:
-            logger.warning(f"RAG 检索不可用（不影响主流程）: {response.error}")
-            state["rag_results"] = f"RAG 不可用：{response.error}"
-            state["execution_path"].append("rag:unavailable")
-            return state
-
-        content = response.content or {}
-        rag_text = content.get("rag_text") or ""
-        hits = content.get("hits") or []
-        state["rag_text"] = rag_text or None
-        state["rag_results"] = rag_text or "（无相关片段）"
-
-        if rag_text:
-            base = (state.get("final_output") or "").rstrip()
-            state["final_output"] = (base + "\n\n" + rag_text).strip() if base else rag_text
-            logger.info(f"RAG 命中 {len(hits)} 条片段，已追加到最终输出")
-            state["execution_path"].append(f"rag:hits={len(hits)}")
-        else:
-            logger.info("RAG 未命中相关片段，保持原攻略不变")
-            state["execution_path"].append("rag:no_hits")
-
         return state
 
     # ✅自动解析路线，没有起点 → 调用GPS
@@ -561,8 +490,6 @@ class TravelPlanWorkflow:
             "gps_coords": gps_coords,
             "search_results": None,
             "route_results": None,
-            "rag_text": None,
-            "rag_results": None,
             "data_quality": None,
             "is_realtime": None,
             "warnings": None,
@@ -626,8 +553,6 @@ class TravelPlanWorkflow:
             "gps_coords": gps_coords,
             "search_results": None,
             "route_results": None,
-            "rag_text": None,
-            "rag_results": None,
             "data_quality": None,
             "is_realtime": None,
             "warnings": None,

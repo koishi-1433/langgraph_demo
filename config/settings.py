@@ -26,24 +26,8 @@ class Settings(BaseSettings):
     CHATGPT_FREE_MODEL_NAME: str = "gpt-4o-mini"
     LLM_TIMEOUT: int = 60
 
-    # ============ 高德 / 检索 / 嵌入 ============
+    # ============ 高德 / 检索 ============
     AMAP_API_KEY: str
-    # 本地嵌入模型别名与根目录；在线嵌入已移除，由 embedding_manager.py 读取
-    EMBEDDING_MODEL: str = "bge-m3"
-    EMBEDDING_MODEL_DIR: str = "data/models"
-    AMAP_VECTORSTORE_PATH: str = str(PROJECT_ROOT / "data" / "vectorstore")
-
-    # ============ RAG 知识库 ============
-    # 关闭后 rag_* 工具直接返回 disabled，工作流自动跳过检索，不影响其它能力
-    RAG_ENABLED: bool = True
-    # 向量库持久化目录（相对路径按项目根解析）
-    RAG_PERSIST_DIR: str = "data/rag_db"
-    RAG_COLLECTION_NAME: str = "travel_knowledge"
-    RAG_TOP_K: int = 4
-    # 归一化向量下的 L2 距离上限，约等价于余弦相似度 >= 0.4；超阈值片段不展示
-    RAG_MAX_DISTANCE: float = 1.10
-    RAG_CHUNK_SIZE: int = 500
-    RAG_CHUNK_OVERLAP: int = 80
 
     # TAVILY配置
     TAVILY_API_KEY: str

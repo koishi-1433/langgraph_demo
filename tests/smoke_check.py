@@ -1,6 +1,6 @@
 """
 tests/smoke_check.py
-联网冒烟测试（人工运行）：经 MCPAdapter 调用真实工具，覆盖高德路线、12306、定位、搜索与 RAG 状态。
+联网冒烟测试（人工运行）：经 MCPAdapter 调用真实工具，覆盖高德路线、12306、定位与搜索。
 
 用法（项目根目录）：
     python tests/smoke_check.py
@@ -31,7 +31,14 @@ async def main() -> int:
     adapter = get_mcp_adapter()
     async with adapter:
         tools = [t.name for t in await adapter.session.list_tools()]
-        check("tool list", "reverse_geocode" in tools and len(tools) == 9, ", ".join(tools))
+        expected = [
+            "web_search",
+            "route_planning",
+            "validate_travel_content",
+            "format_sources",
+            "reverse_geocode",
+        ]
+        check("tool list", tools == expected, ", ".join(tools))
 
         regeo = await adapter.call_tool_json(
             "reverse_geocode", {"location": "121.473701,31.230416"}
@@ -91,13 +98,6 @@ async def main() -> int:
             "web_search",
             bool(search.get("success")) and bool(search.get("raw_text")),
             f"queries={search.get('query_count')}, raw_len={len(search.get('raw_text') or '')}",
-        )
-
-        rag = await adapter.call_tool_json("rag_stats", {})
-        check(
-            "rag_stats",
-            "enabled" in rag and "persist_directory" in rag,
-            f"enabled={rag.get('enabled')}, dir={rag.get('persist_directory')}, init_error={rag.get('error')}",
         )
 
     print("=" * 60)

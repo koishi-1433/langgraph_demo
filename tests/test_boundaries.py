@@ -63,6 +63,3 @@ def test_runtime_paths_are_anchored_to_project_root():
     assert settings.BASE_DIR == PROJECT_ROOT
     assert settings.MCP_SERVER_SCRIPT == str(PROJECT_ROOT / "mcp_server" / "app.py")
     assert settings.LOG_FILE == str(PROJECT_ROOT / "logs" / "app.log")
-    assert Path(settings.AMAP_VECTORSTORE_PATH) == PROJECT_ROOT / "data" / "vectorstore"
-    assert settings.EMBEDDING_MODEL_DIR == "data/models"
-    assert settings.RAG_PERSIST_DIR == "data/rag_db"
