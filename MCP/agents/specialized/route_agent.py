@@ -99,7 +99,7 @@ class RouteAgent:
                 }
             )
 
-            if mcp_result.get("success") or mcp_result.get("route_info"):
+            if mcp_result.get("route_available") or mcp_result.get("success"):
                 route_info = mcp_result.get("route_info", {})
                 route_dict = route_info if isinstance(route_info, dict) else route_info.__dict__ if hasattr(route_info, '__dict__') else {}
 
@@ -134,7 +134,7 @@ class RouteAgent:
                     error=""
                 )
             else:
-                error_msg = mcp_result.get("error", "MCP 路线规划返回异常")
+                error_msg = mcp_result.get("error") or (mcp_result.get("route_info") or {}).get("error") or "MCP 路线规划返回异常"
                 logger.warning(f"MCP 路线规划未成功: {error_msg}")
                 return RouteAgentResponse(
                     content={"raw_mcp_result": mcp_result},
@@ -177,7 +177,7 @@ class RouteAgent:
                     f"车次: {train_info.get('train_number', '待查询')}\n"
                     f"时间: {train_info.get('departure_time', '--:--')} → {train_info.get('arrival_time', '--:--')}\n"
                     f"历时: {train_info.get('duration', '--')}\n"
-                    f"二等座: {train_info.get('second_class', '--')}"
+                    f"二等座余票: {train_info.get('second_class', '--')}"
                 )
             else:
                 # 无实时车次时不编造，明确告知用户（P1-11）

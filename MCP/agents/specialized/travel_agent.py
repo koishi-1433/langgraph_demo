@@ -202,7 +202,7 @@ class TravelAgent:
                 is_realtime = bool(res_content.get("is_realtime", False))
                 warnings = list(res_content.get("warnings") or [])
 
-                # 组装分段路线文本 - 适配 Py12306Client 三段式输出
+                # 组装分段路线文本 - 适配 RoutePlanner 三段式输出（12306 技能余票）
                 route_lines = [f"## 🚗 交通路线: {origin or '当前定位'} → {destination}\n"]
                 route_lines.append(f"⏱ 当前时间: {time_info['datetime']} {time_info['weekday']}\n")
 

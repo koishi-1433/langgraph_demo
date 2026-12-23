@@ -1,531 +1,370 @@
 """
-py12306 客户端封装
-===================
+12306 火车票查询客户端（基于 12306 技能）
+==========================================
 
-使用 py12306 库进行火车信息查询的高级封装
-提供异步查询、缓存、重试等功能
+车次 / 余票的获取逻辑统一交给随仓库内置的 12306 技能脚本：
+    MCP/tool_amap/ticket12306/scripts/query.py --json
+
+本模块只做三件事：
+1. 异步子进程调用技能脚本（带超时 / 重试），避免技能内部的 sys.exit 影响主进程；
+2. 把退出码、标准错误归一化为项目既有的 {"error": ...} 结构；
+3. 将技能输出的字段适配成项目沿用的车次结构
+   （train_number / departure_station / departure_time / seats ...）。
+
+说明：12306 余票接口本身不返回票价，因此这里不提供票价字段；
+      route_planner 会按距离估算票价并明确标注为非实时。
 """
+
+from __future__ import annotations
 
 import asyncio
 import json
 import logging
 import os
-import time
-from datetime import datetime, timedelta
-from typing import Dict, List, Optional, Tuple
+import subprocess
+import sys
+from typing import Any, Dict, List, Optional
 
-import aiohttp
-# 内置输入验证（避免外部依赖）
-class InputValidator:
-    """简单的输入验证器"""
-    @staticmethod
-    def validate_date(date_str: str) -> bool:
-        import re
-        if not date_str:
-            return False
-        pattern = r'^\d{4}-\d{2}-\d{2}$'
-        return bool(re.match(pattern, date_str))
+from MCP.tool_amap.validators import InputValidator
 
-    @staticmethod
-    def validate_address(address: str) -> bool:
-        if not address or not isinstance(address, str):
-            return False
-        return len(address.strip()) >= 2
-
-# 配置日志
 logger = logging.getLogger(__name__)
 
-# 12306 相关常量
-STATION_NAMES_URL = "https://kyfw.12306.cn/otn/resources/js/framework/station_name.js"
-CACHE_EXPIRE_DAYS = 7
-BASE_URL = "https://kyfw.12306.cn"
+# 内置 12306 技能（原样拷贝自 WorkBuddy 技能 12306 v1.0.3）
+_SKILL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ticket12306")
+QUERY_SCRIPT = os.path.join(_SKILL_DIR, "scripts", "query.py")
+STATIONS_FILE = os.path.join(_SKILL_DIR, "data", "stations.json")
+
+# 项目旧字段 -> 技能输出字段（按优先级取第一个有值的）
+_SEAT_FIELD_MAP = {
+    "business_seat": ("swz", "tz"),   # 商务座 / 特等座
+    "first_class": ("zy",),           # 一等座
+    "second_class": ("ze",),          # 二等座
+    "soft_sleeper": ("rw", "dw"),     # 软卧 / 动卧
+    "hard_sleeper": ("yw",),          # 硬卧
+    "hard_seat": ("yz",),             # 硬座
+    "no_seat": ("wz",),               # 无座
+}
+
+
+def _seat_value(raw: Optional[str]) -> str:
+    """技能里空值 / '--' 表示该席别无此座别，统一成旧版的「无」。"""
+    if raw in (None, "", "--"):
+        return "无"
+    return str(raw)
+
+
+def _translate_error(stderr: str, stdout: str, returncode: int) -> str:
+    """把技能脚本的 stderr 转成面向调用方的中文错误。"""
+    lines = [ln.strip() for ln in (stderr or "").splitlines() if ln.strip()]
+    detail = lines[-1] if lines else ""
+    if detail.startswith("Station not found:"):
+        return f"找不到车站: {detail.split(':', 1)[1].strip()}"
+    if detail.startswith("No data returned"):
+        return "12306 未返回车次数据（可能日期超出预售期或暂无车次）"
+    if detail.startswith("Non-JSON response"):
+        return "12306 返回了非 JSON 响应（可能触发风控或被重定向）"
+    if detail.startswith("Invalid time range"):
+        return f"查询参数错误: {detail}"
+    if detail:
+        return f"12306 查询失败: {detail}"
+    tail = (stdout or "").strip()[:200]
+    return f"12306 查询失败（退出码 {returncode}）{('：' + tail) if tail else ''}"
 
 
 class Py12306Client:
     """
-    py12306 客户端封装
+    12306 火车票查询客户端（技能脚本适配器）
 
-    提供异步火车信息查询功能，支持：
-    - 车次查询
-    - 余票查询
-    - 价格查询
-    - 车站信息查询
+    保留原有异步接口（query_train_schedule / get_station_list / close 等），
+    内部改为调用 MCP/tool_amap/ticket12306 下的 12306 技能脚本。
     """
-
-    # 有效的车站编码库至少应有这么多条；低于该值一律视为损坏缓存，
-    # 不得覆盖随仓库自带的完整映射（station_names.json，3365 条）。
-    MIN_VALID_STATION_CODES = 100
 
     def __init__(self, cache_enabled: bool = True, timeout: int = 15):
         """
-        初始化 py12306 客户端
+        初始化客户端
 
         Args:
-            cache_enabled: 是否启用缓存
-            timeout: 请求超时时间（秒）
+            cache_enabled: 保留参数（车站缓存由技能脚本自动维护）
+            timeout: 单次查询超时（秒）；技能内部单次 HTTP 请求上限 30s，
+                     实际等待会取 max(timeout, 35) 以免过早中断。
         """
         self.cache_enabled = cache_enabled
         self.timeout = timeout
+        # 兼容旧调用方（曾用于 aiohttp 会话的手动管理），本实现不持有长连接
         self.session = None
-        self.station_codes = {}
-        self._data_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
-        os.makedirs(self._data_dir, exist_ok=True)
+        self._station_codes: Optional[Dict[str, str]] = None
 
-        # 加载车站编码
-        self._load_station_codes()
+        if not os.path.exists(QUERY_SCRIPT):
+            logger.error(f"❌ 12306 技能脚本缺失: {QUERY_SCRIPT}")
+
+    # ---------- 生命周期（兼容旧接口，均为空操作） ----------
 
     async def __aenter__(self):
-        """异步上下文管理器入口"""
-        await self._init_session()
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
-        """异步上下文管理器出口"""
         await self.close()
 
     async def _init_session(self):
-        """初始化异步会话 - 增强反爬伪装"""
-        if self.session is None:
-            timeout = aiohttp.ClientTimeout(total=self.timeout)
-            self.session = aiohttp.ClientSession(timeout=timeout)
-
-            # ✅ 增强请求头伪装，模拟真实浏览器
-            import random
-            user_agents = [
-                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36 Edg/123.0.0.0',
-                'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-            ]
-
-            self.session.headers.update({
-                'User-Agent': random.choice(user_agents),
-                'Accept': 'application/json, text/javascript, */*; q=0.01',
-                'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-                'Accept-Encoding': 'gzip, deflate, br',
-                'Connection': 'keep-alive',
-                'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-                'Origin': 'https://kyfw.12306.cn',
-                'Referer': 'https://kyfw.12306.cn/otn/leftTicket/init',
-                'Sec-Fetch-Dest': 'empty',
-                'Sec-Fetch-Mode': 'cors',
-                'Sec-Fetch-Site': 'same-origin',
-                'X-Requested-With': 'XMLHttpRequest',
-            })
-
-    async def close(self):
-        """关闭会话"""
-        if self.session:
-            await self.session.close()
-            self.session = None
-
-    def _load_station_codes(self):
-        """
-        加载车站编码（P1-11）：
-        1) 先读随仓库自带的完整映射 station_names.json 作为基线；
-        2) 只有条数达标的缓存 station_codes.json 才允许覆盖；
-        3) 绝不因为一份空/损坏缓存（历史上是 {"": ""}）而让编码库为空。
-        """
-        # 1) 内置完整映射（离线可用，不依赖 12306 站点是否可访问）
-        bundled = os.path.join(self._data_dir, "station_names.json")
-        if os.path.exists(bundled):
-            try:
-                with open(bundled, 'r', encoding='utf-8') as f:
-                    codes = json.load(f)
-                if len(codes) >= self.MIN_VALID_STATION_CODES:
-                    self.station_codes = codes
-                    logger.info(f"✅ 加载内置车站编码: {len(codes)} 个车站")
-                else:
-                    logger.warning(f"⚠️ 内置车站编码仅 {len(codes)} 条，视为无效")
-            except Exception as e:
-                logger.warning(f"加载内置车站编码失败: {e}")
-
-        # 2) 有效缓存才覆盖
-        cache_file = os.path.join(self._data_dir, "station_codes.json")
-        if self.cache_enabled and os.path.exists(cache_file):
-            try:
-                mtime = os.path.getmtime(cache_file)
-                if time.time() - mtime < CACHE_EXPIRE_DAYS * 24 * 3600:
-                    with open(cache_file, 'r', encoding='utf-8') as f:
-                        cached = json.load(f)
-                    if len(cached) >= self.MIN_VALID_STATION_CODES:
-                        self.station_codes = cached
-                        logger.info(f"✅ 加载缓存车站编码: {len(cached)} 个车站")
-                    else:
-                        logger.warning(f"⚠️ 车站编码缓存仅 {len(cached)} 条，已忽略并保留内置映射")
-            except Exception as e:
-                logger.warning(f"加载车站编码缓存失败: {e}")
-
-        if not self.station_codes:
-            logger.warning("⚠️ 车站编码库为空：12306 实时车次查询将不可用（结果会明确标注，不再编造）")
-
-    async def _fetch_station_codes(self):
-        """获取车站编码信息 - 增强版（支持多种格式）"""
-        try:
-            if not self.session:
-                await self._init_session()
-
-            async with self.session.get(STATION_NAMES_URL) as response:
-                if response.status == 200:
-                    text = await response.text()
-                    import re
-
-                    # ✅ 尝试多种正则格式
-                    # 格式1: @bjb|北京北|VAP|beijingbei|bjb|0|0
-                    stations = re.findall(r'@[a-z]+\\|([^|]+)\\|([A-Z]+)\\|[^|]+\\|[^|]+\\|', text)
-                    if not stations:
-                        # 格式2: @bjb|北京北|VAP|beijingbei|bjb|
-                        stations = re.findall(r'@[a-z]+\\|([^|]+)\\|([A-Z]+)\\|[^|]+\\|[^|]+', text)
-                    if not stations:
-                        # 格式3: |北京北|VAP|
-                        stations = re.findall(r'\\|([^|]+)\\|([A-Z]+)\\|', text)
-
-                    # 只有解析出足量车站才允许覆盖缓存，避免把空结果写成
-                    # {"": ""} 后污染后续所有查询（P1-11 根因）
-                    if stations and len(stations) >= self.MIN_VALID_STATION_CODES:
-                        self.station_codes = {name: code for name, code in stations}
-
-                        if self.cache_enabled:
-                            cache_file = os.path.join(self._data_dir, "station_codes.json")
-                            with open(cache_file, 'w', encoding='utf-8') as f:
-                                json.dump(self.station_codes, f, ensure_ascii=False, indent=2)
-
-                        logger.info(f"✅ 获取车站编码成功: {len(self.station_codes)} 个车站")
-                        sample = list(self.station_codes.items())[:5]
-                        logger.info(f"   示例: {sample}")
-                    else:
-                        logger.error(
-                            f"❌ 车站编码解析结果仅 {len(stations) if stations else 0} 条 "
-                            f"(< {self.MIN_VALID_STATION_CODES})，拒绝写缓存，保留内置映射"
-                        )
-                else:
-                    logger.error(f"❌ 获取车站编码失败，HTTP状态码: {response.status}")
-
-        except Exception as e:
-            logger.error(f"❌ 获取车站编码异常: {e}")
-            import traceback
-            logger.error(traceback.format_exc())
-
-    def _get_station_code(self, station_name: str) -> Optional[str]:
-        """获取车站代码 - 增强版（支持城市名→车站映射+模糊匹配）"""
-        if not self.station_codes:
-            return None
-
-        # ✅ 大城市映射表（城市名 → 默认车站）
-        city_station_map = {
-            "北京": "北京南", "上海": "上海虹桥", "天津": "天津",
-            "重庆": "重庆北", "广州": "广州南", "深圳": "深圳北",
-            "杭州": "杭州东", "南京": "南京南", "武汉": "武汉",
-            "成都": "成都东", "西安": "西安北", "济南": "济南西",
-            "长沙": "长沙南", "郑州": "郑州东", "沈阳": "沈阳北",
-            "大连": "大连北", "青岛": "青岛", "厦门": "厦门",
-            "苏州": "苏州", "宁波": "宁波", "滨海新区": "天津",
-            "滨海": "天津",
-        }
-
-        # 如果传入的是城市名，映射到默认车站
-        if station_name in city_station_map:
-            station_name = city_station_map[station_name]
-
-        # 精确匹配
-        code = self.station_codes.get(station_name)
-        if code:
-            return code
-
-        # 去掉"站"字再试
-        if station_name.endswith("站") and len(station_name) > 1:
-            code = self.station_codes.get(station_name[:-1])
-            if code:
-                return code
-
-        # 模糊匹配（城市名前缀）
-        candidates = []
-        for name, code in self.station_codes.items():
-            if name.startswith(station_name) and len(station_name) >= 2:
-                candidates.append((len(name), name, code))
-
-        if candidates:
-            candidates.sort()
-            return candidates[0][2]
-
-        # ✅ 最后尝试：如果名字中包含"滨海"等关键词，映射到附近大城市
-        if "滨海" in station_name:
-            return self.station_codes.get("天津")
-
+        """旧接口：aiohttp 会话已移除，保留空实现。"""
         return None
 
-    async def query_train_schedule(self, date: str, from_station: str, to_station: str,
-                                  include_price: bool = True, max_retries: int = 3) -> Dict:
-        """
-        查询火车时刻表 - 增强版（含重试机制和频率控制）
+    async def close(self):
+        """旧接口：不再持有 HTTP 会话，保留空实现。"""
+        self.session = None
 
-        Args:
-            date: 出发日期 (YYYY-MM-DD)
-            from_station: 出发站
-            to_station: 到达站
-            include_price: 是否包含价格信息
-            max_retries: 最大重试次数
+    # ---------- 子进程调用技能 ----------
 
-        Returns:
-            火车时刻表信息
-        """
-        # 输入验证
-        if not InputValidator.validate_date(date):
-            return {"error": f"日期格式错误: {date}"}
+    async def _run_skill(self, from_station: str, to_station: str, date: str) -> tuple:
+        """调用技能 query.py，返回 (returncode, stdout, stderr)。"""
+        env = os.environ.copy()
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUTF8"] = "1"
+        cmd = [
+            sys.executable, QUERY_SCRIPT,
+            from_station, to_station,
+            "--date", date, "--json",
+        ]
+        wait_seconds = max(float(self.timeout), 35.0)
 
-        if not InputValidator.validate_address(from_station):
-            return {"error": f"出发站格式错误: {from_station}"}
-
-        if not InputValidator.validate_address(to_station):
-            return {"error": f"到达站格式错误: {to_station}"}
-
-        # 确保会话已初始化
-        if not self.session:
-            await self._init_session()
-
-        # 确保车站编码已加载
-        if not self.station_codes:
-            await self._fetch_station_codes()
-
-        # 获取车站代码
-        from_code = self._get_station_code(from_station)
-        to_code = self._get_station_code(to_station)
-
-        logger.info(f"🔍 车站编码查询: {from_station} -> {from_code}, {to_station} -> {to_code}")
-        logger.info(f"📊 当前车站编码库大小: {len(self.station_codes)} 个")
-
-        if not from_code or not to_code:
-            # ✅ 如果编码库为空，尝试重新获取
-            if not self.station_codes:
-                logger.warning("⚠️ 车站编码库为空，尝试重新获取...")
-                await self._fetch_station_codes()
-                from_code = self._get_station_code(from_station)
-                to_code = self._get_station_code(to_station)
-
-            if not from_code or not to_code:
-                # ✅ 关闭 session
-                await self.close()
-                available = list(self.station_codes.keys())[:10]
-                logger.error(f"❌ 找不到车站编码: {from_station}({from_code}) -> {to_station}({to_code})")
-                logger.error(f"   编码库示例: {available}")
-                return {"error": f"找不到车站编码: {from_station} -> {to_station}"}
-
-        # ✅ 重试机制
-        for attempt in range(max_retries):
-            try:
-                # ✅ 频率控制：每次请求间隔 1-3 秒
-                if attempt > 0:
-                    import random
-                    wait_time = random.uniform(1.0, 3.0)
-                    logger.info(f"⏱️ 第 {attempt + 1} 次重试，等待 {wait_time:.1f} 秒...")
-                    await asyncio.sleep(wait_time)
-
-                # 构造查询参数
-                params = {
-                    "leftTicketDTO.train_date": date,
-                    "leftTicketDTO.from_station": from_code,
-                    "leftTicketDTO.to_station": to_code,
-                    "purpose_codes": "ADULT"
-                }
-
-                # 初始化页面获取Cookie
-                init_url = f"{BASE_URL}/otn/leftTicket/init"
-                async with self.session.get(init_url) as response:
-                    if response.status != 200:
-                        if attempt < max_retries - 1:
-                            continue
-                        return {"error": "无法连接12306网站"}
-
-                # ✅ 2026年接口适配：尝试 queryG，失败则回退到 query
-                query_urls = [
-                    f"{BASE_URL}/otn/leftTicket/queryG",
-                    f"{BASE_URL}/otn/leftTicket/query",
-                    f"{BASE_URL}/otn/leftTicket/queryA",
-                ]
-
-                data = None
-                for query_url in query_urls:
-                    try:
-                        async with self.session.get(query_url, params=params) as response:
-                            if response.status == 200:
-                                data = await response.json()
-                                logger.info(f"✅ 接口成功: {query_url}")
-                                break
-                            else:
-                                logger.warning(f"⚠️ 接口返回 {response.status}: {query_url}")
-                    except Exception as e:
-                        logger.warning(f"⚠️ 接口异常: {query_url}, 错误: {e}")
-                        continue
-
-                if data is None:
-                    if attempt < max_retries - 1:
-                        continue
-                    # ✅ 关闭 session
-                    await self.close()
-                    return {"error": "所有查询接口均不可用"}
-
-                if 'data' not in data:
-                    error_msg = data.get('messages', ['未知错误'])[0] if data.get('messages') else '数据获取失败'
-                    if attempt < max_retries - 1:
-                        logger.warning(f"⚠️ 12306返回错误: {error_msg}，准备重试...")
-                        continue
-                    # ✅ 关闭 session
-                    await self.close()
-                    return {"error": f"12306接口错误: {error_msg}"}
-
-                # 解析车次信息
-                results = data['data'].get('result', [])
-                train_list = []
-
-                for item in results:
-                    train_info = self._parse_train_info(item)
-                    if train_info:
-                        train_list.append(train_info)
-
-                if not train_list:
-                    if attempt < max_retries - 1:
-                        logger.warning(f"⚠️ 未找到车次，准备重试...")
-                        continue
-                    return {"error": "未找到符合条件的火车班次"}
-
-                # 按发车时间排序
-                train_list.sort(key=lambda x: x['departure_time'])
-
-                return {
-                    "success": True,
-                    "date": date,
-                    "from_station": from_station,
-                    "to_station": to_station,
-                    "total_trains": len(train_list),
-                    "trains": train_list
-                }
-
-            except Exception as e:
-                logger.error(f"❌ 查询异常 (尝试 {attempt + 1}/{max_retries}): {e}")
-                if attempt < max_retries - 1:
-                    continue
-                return {"error": f"查询失败: {str(e)}"}
-
-        return {"error": "查询失败：超出最大重试次数"}
-
-    def _parse_train_info(self, train_data: str) -> Optional[Dict]:
-        """解析车次信息"""
         try:
-            info = train_data.split('|')
-            if len(info) < 35:
-                return None
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=env,
+            )
+        except NotImplementedError:
+            # 某些 Windows 事件循环（如 SelectorEventLoop）不支持子进程，
+            # 回退到线程中同步执行。
+            logger.debug("当前事件循环不支持子进程，回退为线程调用")
+            return await asyncio.to_thread(self._run_skill_sync, cmd, wait_seconds)
 
-            # 基础信息
-            train_number = info[3]
-            departure_time = info[8]
-            arrival_time = info[9]
-            duration = info[10]
+        try:
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=wait_seconds)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.communicate()
+            raise TimeoutError(f"12306 技能查询超时（>{wait_seconds:.0f}s）")
 
-            # 座位信息
-            seats = {
-                "business_seat": info[32] if info[32] else '无',
-                "first_class": info[31] if info[31] else '无',
-                "second_class": info[30] if info[30] else '无',
-                "soft_sleeper": info[23] if info[23] else '无',
-                "hard_sleeper": info[28] if info[28] else '无',
-                "hard_seat": info[29] if info[29] else '无',
-                "no_seat": info[26] if info[26] else '无'
-            }
+        return (
+            proc.returncode,
+            stdout.decode("utf-8", errors="replace"),
+            stderr.decode("utf-8", errors="replace"),
+        )
 
-            return {
-                "train_number": train_number,
-                "departure_time": departure_time,
-                "arrival_time": arrival_time,
-                "duration": duration,
+    @staticmethod
+    def _run_skill_sync(cmd: List[str], wait_seconds: float) -> tuple:
+        try:
+            cp = subprocess.run(
+                cmd, capture_output=True, timeout=wait_seconds,
+                env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"},
+            )
+        except subprocess.TimeoutExpired:
+            raise TimeoutError(f"12306 技能查询超时（>{wait_seconds:.0f}s）")
+        return (
+            cp.returncode,
+            cp.stdout.decode("utf-8", errors="replace"),
+            cp.stderr.decode("utf-8", errors="replace"),
+        )
+
+    # ---------- 字段适配 ----------
+
+    @staticmethod
+    def _adapt_ticket(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """把技能输出的单趟车次（query.py --json）适配成项目沿用的结构。"""
+        try:
+            seats: Dict[str, str] = {}
+            for legacy_key, skill_fields in _SEAT_FIELD_MAP.items():
+                value = "无"
+                for field in skill_fields:
+                    candidate = raw.get(field)
+                    if candidate not in (None, "", "--"):
+                        value = _seat_value(candidate)
+                        break
+                seats[legacy_key] = value
+
+            train = {
+                "train_number": raw.get("trainCode") or raw.get("trainNo") or "--",
+                "departure_station": raw.get("fromStation") or "--",
+                "arrival_station": raw.get("toStation") or "--",
+                "departure_time": raw.get("departTime") or "--",
+                "arrival_time": raw.get("arriveTime") or "--",
+                "duration": raw.get("duration") or "--",
+                "can_buy": raw.get("canBuy") == "Y",
                 "seats": seats,
-                "seat_types": list(seats.keys())
+                "seat_types": list(seats.keys()),
+                # 旧 Agent / 工作流读取的顶层快捷字段：值为二等座余票（"有"/数字/"无"）
+                "second_class": seats["second_class"],
             }
-
-        except Exception as e:
+            return train
+        except Exception as e:  # pragma: no cover - 防御性解析
             logger.warning(f"解析车次失败: {e}")
             return None
 
+    # ---------- 核心查询 ----------
+
+    async def query_train_schedule(self, date: str, from_station: str, to_station: str,
+                                   include_price: bool = True, max_retries: int = 2) -> Dict:
+        """
+        查询火车时刻表 / 余票
+
+        Args:
+            date: 出发日期 (YYYY-MM-DD)
+            from_station: 出发站（支持城市名 / 站名 / 拼音）
+            to_station: 到达站
+            include_price: 保留参数（12306 余票接口不返回票价）
+            max_retries: 最大尝试次数
+
+        Returns:
+            {"success": True, "date", "from_station", "to_station", "total_trains", "trains"}
+            或 {"error": "..."}
+        """
+        if not InputValidator.validate_date(date):
+            return {"error": f"日期格式错误: {date}"}
+        if not InputValidator.validate_address(from_station):
+            return {"error": f"出发站格式错误: {from_station}"}
+        if not InputValidator.validate_address(to_station):
+            return {"error": f"到达站格式错误: {to_station}"}
+
+        if not os.path.exists(QUERY_SCRIPT):
+            return {"error": f"12306 技能脚本缺失: {QUERY_SCRIPT}"}
+
+        last_error = "未知错误"
+        attempts = max(1, int(max_retries))
+        for attempt in range(attempts):
+            if attempt > 0:
+                await asyncio.sleep(min(1.0 * attempt, 3.0))
+            try:
+                returncode, stdout, stderr = await self._run_skill(from_station, to_station, date)
+            except Exception as e:
+                last_error = str(e) if isinstance(e, TimeoutError) else f"查询失败: {e}"
+                logger.warning(f"⚠️ 12306 技能调用异常 (尝试 {attempt + 1}/{attempts}): {e}")
+                continue
+
+            if returncode != 0:
+                last_error = _translate_error(stderr, stdout, returncode)
+                # 车站不存在 / 参数错误属于确定性失败，重试无意义
+                if last_error.startswith(("找不到车站", "查询参数错误")):
+                    logger.warning(f"⚠️ 12306 技能返回错误: {last_error}")
+                    return {"error": last_error}
+                logger.warning(f"⚠️ 12306 技能返回错误 (尝试 {attempt + 1}/{attempts}): {last_error}")
+                continue
+
+            try:
+                tickets = json.loads(stdout or "[]")
+            except json.JSONDecodeError as e:
+                last_error = f"12306 技能输出无法解析: {e}"
+                logger.error(f"❌ {last_error}; stdout={stdout[:200]!r}")
+                continue
+
+            if not isinstance(tickets, list):
+                last_error = "12306 技能返回了意外的数据结构"
+                logger.error(f"❌ {last_error}: {type(tickets)}")
+                continue
+
+            trains = [t for t in (self._adapt_ticket(r) for r in tickets if isinstance(r, dict)) if t]
+            if not trains:
+                return {"error": "未找到符合条件的火车班次"}
+
+            trains.sort(key=lambda t: t.get("departure_time") if t.get("departure_time", "--") != "--" else "99:99")
+
+            logger.info(
+                f"✅ 12306 技能查询成功: {from_station} → {to_station} "
+                f"({date}) 共 {len(trains)} 趟"
+            )
+            return {
+                "success": True,
+                "date": date,
+                "from_station": from_station,
+                "to_station": to_station,
+                "total_trains": len(trains),
+                "trains": trains,
+            }
+
+        return {"error": last_error}
+
+    # ---------- 车站列表（读取技能内置车站数据） ----------
+
+    def _load_station_lookup(self) -> Dict[str, str]:
+        if self._station_codes is not None:
+            return self._station_codes
+        result: Dict[str, str] = {}
+        try:
+            with open(STATIONS_FILE, "r", encoding="utf-8") as f:
+                payload = json.load(f)
+            data = payload.get("data", payload)
+            name_stations = data.get("NAME_STATIONS") or {}
+            for name, info in name_stations.items():
+                if isinstance(info, dict) and info.get("station_code"):
+                    result[name] = info["station_code"]
+        except Exception as e:
+            logger.warning(f"加载内置车站数据失败: {e}")
+        self._station_codes = result
+        return result
+
+    def _get_station_code(self, station_name: str) -> Optional[str]:
+        """兼容旧接口：站名 → 电报码（查询时实际由技能脚本负责解析）。"""
+        codes = self._load_station_lookup()
+        if not station_name:
+            return None
+        if station_name in codes:
+            return codes[station_name]
+        trimmed = station_name.strip().rstrip("站")
+        if trimmed in codes:
+            return codes[trimmed]
+        candidates = [(len(n), c) for n, c in codes.items() if n.startswith(trimmed) and len(trimmed) >= 2]
+        if candidates:
+            candidates.sort()
+            return candidates[0][1]
+        return None
+
     async def get_station_list(self) -> Dict[str, str]:
-        """获取所有车站列表"""
-        if not self.station_codes:
-            await self._fetch_station_codes()
-        return self.station_codes.copy()
+        """获取所有车站（站名 → 电报码）。"""
+        return self._load_station_lookup().copy()
+
+    # ---------- 同步包装（兼容旧接口） ----------
+
+    def query_train_schedule_sync(self, date: str, from_station: str, to_station: str,
+                                  include_price: bool = True) -> Dict:
+        """同步查询火车时刻表（供非异步环境调用）。"""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(self.query_train_schedule(date, from_station, to_station, include_price))
+        try:
+            import nest_asyncio
+            nest_asyncio.apply()
+        except ImportError:
+            return {"error": "当前处于事件循环中，请改用 await query_train_schedule(...)"}
+        return asyncio.run(self.query_train_schedule(date, from_station, to_station, include_price))
+
+    def get_station_list_sync(self) -> Dict[str, str]:
+        """同步获取车站列表。"""
+        return self._load_station_lookup().copy()
 
 
-# 使用示例
 async def main():
     """测试函数"""
+    from datetime import datetime, timedelta
+
+    date = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
     async with Py12306Client() as client:
         result = await client.query_train_schedule(
-            date="2026-05-15",
+            date=date,
             from_station="北京",
-            to_station="上海"
+            to_station="上海",
         )
 
         if result.get("success"):
             print(f"✅ 查询成功！共找到 {result['total_trains']} 趟列车")
-            for train in result['trains'][:3]:
-                print(f"\n🚄 {train['train_number']}")
+            for train in result["trains"][:3]:
+                print(f"\n🚄 {train['train_number']}  {train['departure_station']} → {train['arrival_station']}")
                 print(f"  时间: {train['departure_time']} → {train['arrival_time']}")
                 print(f"  历时: {train['duration']}")
-                print(f"  二等座: {train['seats']['second_class']}")
+                print(f"  二等座余票: {train['seats']['second_class']}")
         else:
             print(f"❌ 查询失败: {result.get('error')}")
-
-
-
-
-    # ==================== 同步包装方法 ====================
-    def query_train_schedule_sync(self, date: str, from_station: str, to_station: str,
-                                     include_price: bool = True) -> Dict:
-        """
-        同步查询火车时刻表（包装异步方法，方便非异步环境调用）
-
-        Args:
-            date: 出发日期 (YYYY-MM-DD)
-            from_station: 出发站
-            to_station: 到达站
-            include_price: 是否包含价格信息
-
-        Returns:
-            火车时刻表信息
-        """
-        try:
-            loop = asyncio.get_event_loop()
-            if loop.is_running():
-                # 如果在运行中的事件循环中，创建新任务
-                import nest_asyncio
-                nest_asyncio.apply()
-                return loop.run_until_complete(
-                    self.query_train_schedule(date, from_station, to_station, include_price)
-                )
-            else:
-                return loop.run_until_complete(
-                    self.query_train_schedule(date, from_station, to_station, include_price)
-                )
-        except RuntimeError:
-            # 没有事件循环，创建新的
-            return asyncio.run(
-                self.query_train_schedule(date, from_station, to_station, include_price)
-            )
-        except Exception as e:
-            logger.error(f"同步查询失败: {e}")
-            return {"error": f"同步查询失败: {str(e)}"}
-
-    def get_station_list_sync(self) -> Dict[str, str]:
-        """同步获取车站列表"""
-        try:
-            loop = asyncio.get_event_loop()
-            if loop.is_running():
-                import nest_asyncio
-                nest_asyncio.apply()
-                return loop.run_until_complete(self.get_station_list())
-            else:
-                return loop.run_until_complete(self.get_station_list())
-        except RuntimeError:
-            return asyncio.run(self.get_station_list())
-        except Exception as e:
-            logger.error(f"同步获取车站列表失败: {e}")
-            return {}
 
 
 if __name__ == "__main__":

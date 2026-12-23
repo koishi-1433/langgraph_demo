@@ -348,7 +348,7 @@ class TravelPlanWorkflow:
                     "departure_station": segment_2.get("from", "出发站"),
                     "arrival_station": segment_2.get("to", "到达站"),
                     "duration": f"{segment_2.get('duration', '--')} 分钟（按距离估算，非实时）",
-                    "second_class": "暂不可用（费用见路线详情，为估算）",
+                    "second_class": "暂不可用",
                 }]
 
             trains = trains[:3]
@@ -363,21 +363,21 @@ class TravelPlanWorkflow:
                     dep = train.get("departure_station", "")
                     arr = train.get("arrival_station", "")
                     dur = train.get("duration", "")
-                    price = train.get("second_class", "")
+                    seat = train.get("second_class", "")
                     pass_by = train.get("pass_stations", "无")
                 else:
                     no = getattr(train, 'train_number', '未知')
                     dep = getattr(train, 'departure_station', '')
                     arr = getattr(train, 'arrival_station', '')
                     dur = getattr(train, 'duration', '')
-                    price = getattr(train, 'second_class', '')
+                    seat = getattr(train, 'second_class', '')
                     pass_by = getattr(train, 'pass_stations', '无')
 
                 lines.append(f"{label}：")
                 lines.append(f"  车次：{no}")
                 lines.append(f"  路线：{dep} → {arr}")
                 lines.append(f"  时长：{dur}")
-                lines.append(f"  票价：{price}")
+                lines.append(f"  二等座余票：{seat}")
                 lines.append(f"  途经：{pass_by}")
 
             return "\n".join(lines)
