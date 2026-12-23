@@ -1,7 +1,4 @@
-"""
-mcp_server/tools/geocode.py
-逆地理编码工具：坐标 → 城市/区县/结构化地址（供前端 GPS 定位与工作流兜底使用）。
-"""
+"""逆地理编码工具：坐标 → 城市 / 区县 / 结构化地址。"""
 import asyncio
 from typing import Any
 
@@ -14,14 +11,13 @@ logger = get_logger(__name__)
 
 @mcp.tool()
 def reverse_geocode(location: str) -> dict[str, Any]:
-    """逆地理编码：把坐标（"经度,纬度"）解析为城市、区县与结构化地址。
+    """把坐标（"lng,lat"）解析为城市、区县与结构化地址。
 
     Args:
-        location: 坐标字符串，格式 "lng,lat"，例如 "121.473701,31.230416"
+        location: 坐标字符串，如 "121.473701,31.230416"
 
     Returns:
-        status=success 时包含 city / district / province / formatted_address；
-        失败时返回 status=error 与 error 说明
+        成功时含 city / district / province / formatted_address，失败时 status=error
     """
     async def _run():
         client = UnifiedAMapClient()

@@ -1,6 +1,4 @@
-"""
-路线费用估算工具（服务端内部使用）。
-"""
+"""路线费用估算（服务端内部使用）。"""
 
 
 def estimate_train_cost(start_location: str, end_location: str, base_rate: float = 0.4) -> float:

@@ -1,8 +1,4 @@
-"""
-frontend_api.py
-兼容入口：保留 `python frontend_api.py` 与 `uvicorn frontend_api:app` 用法。
-实际实现在 app/api/app.py。
-"""
+"""Web 服务入口（python frontend_api.py / uvicorn frontend_api:app）。"""
 from app.api.app import app, run
 
 __all__ = ["app"]

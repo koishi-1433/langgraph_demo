@@ -1,7 +1,4 @@
-"""
-Frontend Backend API - FastAPI服务
-提供旅游助手智能体的REST API接口（支持流式输出）
-"""
+"""FastAPI 服务：REST + SSE 接口与前端页面。"""
 
 import json
 import os
@@ -22,10 +19,10 @@ from app.memory import memory_router, get_memory_manager
 
 logger = get_logger(__name__)
 
-# ==================== 请求/响应模型 ====================
+# 请求 / 响应模型
 
 class ChatRequest(BaseModel):
-    """聊天请求模型"""
+    """聊天请求。"""
     message: str
     session_id: Optional[str] = None
     gps_lat: Optional[float] = None
@@ -33,26 +30,26 @@ class ChatRequest(BaseModel):
 
 
 class ChatResponse(BaseModel):
-    """聊天响应模型"""
+    """聊天响应。"""
     success: bool
     answer: str
     intent: Optional[str] = None
     execution_path: Optional[list] = None
     error: Optional[str] = None
-    # 数据质量标注（DEF-04）：仅 travel 意图有值
+    # 数据质量标注（仅 travel 意图有值）
     data_quality: Optional[str] = None
     is_realtime: Optional[bool] = None
     warnings: Optional[list] = None
 
 
-# ==================== 全局工作流 ====================
+# 全局工作流
 
 workflow_instance: Optional[TravelPlanWorkflow] = None
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    """应用生命周期管理"""
+    """应用生命周期：启动时初始化工作流，退出时释放。"""
     global workflow_instance
     try:
         logger.info("正在初始化工作流...")
@@ -76,7 +73,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 logger.error(f"工作流清理失败: {str(e)}")
 
 
-# ==================== 创建应用 ====================
 
 app = FastAPI(
     title="旅游助手智能体API",
@@ -85,7 +81,6 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -94,15 +89,13 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# 注册记忆模块路由
 app.include_router(memory_router)
 
 
-# ==================== API 路由 ====================
 
 @app.get("/")
 async def root():
-    """根路径 - 健康检查"""
+    """根路径。"""
     return {
         "status": "ok",
         "message": "旅游助手智能体API服务运行中",
@@ -112,7 +105,7 @@ async def root():
 
 @app.get("/health")
 async def health_check():
-    """健康检查接口"""
+    """健康检查。"""
     return {
         "status": "healthy" if workflow_instance else "unhealthy",
         "workflow_initialized": workflow_instance is not None,
@@ -121,20 +114,16 @@ async def health_check():
 
 @app.get("/location")
 async def get_location(lat: float = 0, lng: float = 0):
-    """
-    逆地理编码：接收浏览器 GPS 坐标，返回城市名（替代高德 IP 定位）
-    浏览器端调用 navigator.geolocation.getCurrentPosition() 获取精确坐标后传参
-    """
+    """浏览器 GPS 坐标 → 城市名（经 MCP 逆地理编码）。"""
     if not lat or not lng:
         return {"status": "error", "error": "缺少坐标参数", "city": "当前位置"}
     try:
         location_str = f"{lng},{lat}"
-        # 经统一 MCPAdapter 调用 reverse_geocode 工具，不直接访问高德
         result = await get_mcp_adapter().call_tool_json(
             "reverse_geocode", {"location": location_str}
         )
         if result and result.get("status") == "success":
-            # 防御：即使上游 SDK 返回了 list/None，也不能拼出「[]东城区」（DEF-02）
+            # 字段可能是 list / None，统一兜底为空串
             city = result.get("city")
             district = result.get("district")
             city = city if isinstance(city, str) else ""
@@ -162,7 +151,7 @@ async def get_location(lat: float = 0, lng: float = 0):
 
 @app.post("/chat", response_model=ChatResponse)
 async def chat(request: ChatRequest):
-    """聊天接口（一次性返回）"""
+    """一次性问答。"""
     global workflow_instance
 
     if not workflow_instance:
@@ -175,7 +164,7 @@ async def chat(request: ChatRequest):
 
         logger.info(f"收到用户输入: {user_input}")
 
-        # GPS坐标独立传入，不混入user_input（避免干扰意图识别）
+        # GPS 坐标独立传入，避免干扰意图识别
         gps_coords = None
         if request.gps_lat is not None and request.gps_lng is not None:
             gps_coords = f"{request.gps_lat},{request.gps_lng}"
@@ -190,7 +179,6 @@ async def chat(request: ChatRequest):
 
         logger.info(f"智能体回复(长度:{len(answer)}) 意图:{intent} 路径:{execution_path}")
 
-        # 保存到记忆模块
         try:
             session_id = request.session_id or "default"
             mgr = get_memory_manager()
@@ -219,10 +207,7 @@ async def chat(request: ChatRequest):
 
 @app.post("/chat/stream")
 async def chat_stream(request: ChatRequest):
-    """
-    聊天接口（SSE 流式输出）
-    逐步推送：step（阶段消息）→ partial（内容片段）→ done（完成）
-    """
+    """SSE 流式问答：step → partial → done。"""
     global workflow_instance
 
     if not workflow_instance:
@@ -234,19 +219,19 @@ async def chat_stream(request: ChatRequest):
 
     logger.info(f"收到流式请求: {user_input}")
 
-    # GPS坐标独立传入，不混入user_input（避免干扰意图识别）
+    # GPS 坐标独立传入，避免干扰意图识别
     gps_coords = None
     if request.gps_lat is not None and request.gps_lng is not None:
         gps_coords = f"{request.gps_lat},{request.gps_lng}"
         logger.info(f"前端传入GPS坐标: ({request.gps_lat}, {request.gps_lng})")
 
     async def event_generator():
-        """SSE 事件生成器 — 真正的流式推送"""
+        """SSE 事件生成器。"""
         queue: asyncio.Queue = asyncio.Queue()
-        partial_accumulated = ""  # 累积 partial 文本用于保存
+        partial_accumulated = ""  # 累积内容，结束后写入记忆
 
         async def on_message(msg_type: str, data):
-            """工作流回调：推送到队列"""
+            """把工作流消息推送到队列。"""
             nonlocal partial_accumulated
             if msg_type == "step":
                 await queue.put(f"event: step\ndata: {json.dumps({'message': data}, ensure_ascii=False)}\n\n")
@@ -255,17 +240,16 @@ async def chat_stream(request: ChatRequest):
                 await queue.put(f"event: partial\ndata: {json.dumps({'text': data}, ensure_ascii=False)}\n\n")
             elif msg_type == "done":
                 await queue.put(f"event: done\ndata: {json.dumps(data, ensure_ascii=False)}\n\n")
-                # 保存对话到记忆模块
                 try:
                     mgr = get_memory_manager()
                     final_text = partial_accumulated or data.get("final_text", "")
                     mgr.save_exchange("default", user_input, final_text, data.get("intent"))
                 except Exception as e:
                     logger.warning(f"记忆保存失败: {e}")
-                await queue.put(None)  # 结束信号
+                await queue.put(None)
             elif msg_type == "error":
                 await queue.put(f"event: error\ndata: {json.dumps({'error': data}, ensure_ascii=False)}\n\n")
-                await queue.put(None)  # 结束信号
+                await queue.put(None)
 
         async def run_workflow():
             try:
@@ -277,7 +261,7 @@ async def chat_stream(request: ChatRequest):
 
         task = asyncio.create_task(run_workflow())
 
-        # 从队列中逐个 yield，实现真正流式
+        # 逐个 yield 队列消息
         while True:
             event = await queue.get()
             if event is None:
@@ -299,7 +283,7 @@ async def chat_stream(request: ChatRequest):
 
 @app.get("/intents")
 async def get_intents():
-    """获取支持的意图类型"""
+    """支持的意图列表与示例。"""
     return {
         "intents": [
             {
@@ -330,7 +314,6 @@ async def get_intents():
     }
 
 
-# ==================== 静态文件服务 ====================
 
 _web_dir = str(PROJECT_ROOT / "web")
 if os.path.isdir(_web_dir):
@@ -338,11 +321,10 @@ if os.path.isdir(_web_dir):
     logger.info(f"前端静态文件已挂载: {_web_dir} → /ui")
 
 
-# ==================== 启动入口 ====================
 
 
 def run():
-    """启动 FastAPI 服务（供 `python -m app.api.app` 与根目录兼容入口调用）。"""
+    """启动 FastAPI 服务。"""
     import uvicorn
 
     host = getattr(settings, "SERVER_HOST", "0.0.0.0")

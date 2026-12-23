@@ -1,13 +1,4 @@
-"""
-统一高德地图客户端
-===================
-
-合并来源：
-  - amap_integration.py 的 AMapClient (sync requests)
-  - tools/external/map_tools/route_tool.py 的 AmapRouteTool (async aiohttp)
-
-统一为异步 aiohttp 实现，保留双方所有功能。
-"""
+"""统一高德地图客户端（aiohttp 异步实现）。"""
 
 import logging
 import re
@@ -32,9 +23,8 @@ def _strip_city_suffix(name: str) -> str:
 def _as_text(value) -> str:
     """把高德返回的字段归一为字符串。
 
-    高德对直辖市（北京/上海/天津/重庆）的 addressComponent.city 会返回空列表 []，
-    直接 f-string 拼接会得到「[]东城区」（DEF-02）。在 SDK 边界统一归一，
-    避免每个调用方各写一份防御。
+    直辖市（北京/上海/天津/重庆）的 addressComponent.city 可能返回空列表，
+    在此统一归并，避免调用方各自兼容。
     """
     if isinstance(value, str):
         return value.strip()
@@ -44,16 +34,10 @@ def _as_text(value) -> str:
 
 
 class UnifiedAMapClient:
-    """统一高德地图客户端（async aiohttp）【带缓存+限速+多Key轮询，不限流】
+    """高德地图客户端：支持多 Key 轮询、缓存与限速。
 
-    整合了 AMapClient 和 AmapRouteTool 的所有功能：
-    - 地理编码 / 逆地理编码
-    - 驾车 / 公交路线规划
-    - IP定位
-    - GPS坐标转换
-    - POI搜索 / 附近火车站搜索
-    - 距离测量
-    - 智能地址解析入口
+    能力：地理编码 / 逆地理编码、驾车与公交路线、IP 定位、坐标转换、
+    POI 搜索、火车站检索、距离测算与地址解析。
     """
 
     BASE_URL = "https://restapi.amap.com/v3"
@@ -67,10 +51,10 @@ class UnifiedAMapClient:
     PLACE_AROUND_URL = "https://restapi.amap.com/v3/place/around"
     COORD_CONVERT_URL = "https://restapi.amap.com/v3/assistant/coordinate/convert"
 
-    # ====================== 核心：多Key轮询 + 全局缓存 + 请求限速 ======================
+    # 多 Key 轮询 + 全局缓存 + 请求限速
     AMAP_KEYS = [
         settings.AMAP_API_KEY,
-        # 可在这里追加多个高德key，例如：
+        # 可追加多个 Key，例如：
         # "xxxxxx",
         # "yyyyyy"
     ]
@@ -81,7 +65,7 @@ class UnifiedAMapClient:
     key_index = 0         # key轮询下标
 
     def get_next_key(self):
-        """轮询获取下一个高德Key"""
+        """按轮询返回下一个高德 Key。"""
         if not self.AMAP_KEYS:
             return self.api_key
         key = self.AMAP_KEYS[self.key_index]
@@ -89,24 +73,18 @@ class UnifiedAMapClient:
         return key
 
     async def rate_limit(self):
-        """异步强制请求间隔，防QPS超限"""
+        """保证两次请求的最小间隔。"""
         now = time.time()
         wait_sec = self.MIN_INTERVAL - (now - self.LAST_API_CALL)
         if wait_sec > 0:
             await asyncio.sleep(wait_sec)
         self.LAST_API_CALL = time.time()
-    # ===================================================================================
 
     def __init__(self, api_key: Optional[str] = None):
-        """
-        初始化高德地图客户端
-
-        Args:
-            api_key: 高德地图API密钥，默认从 settings 读取
-        """
+        """初始化客户端；api_key 默认取自 settings。"""
         self.api_key = api_key or settings.AMAP_API_KEY
 
-        # API密钥验证
+        # 校验 API Key
         if self.api_key and not InputValidator.validate_api_key(self.api_key):
             logger.warning("高德地图API密钥格式异常，部分功能可能不可用")
 
@@ -114,33 +92,33 @@ class UnifiedAMapClient:
         logger.info("UnifiedAMapClient 初始化完成（已启用缓存+限速+多Key轮询）")
 
     async def __aenter__(self):
-        """支持 async with UnifiedAMapClient() 自动释放会话（P1-12）"""
+        """退出 async with 时释放会话。"""
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         await self.close()
 
     async def _get_session(self) -> aiohttp.ClientSession:
-        """获取或创建 aiohttp 会话(异步向高德发送请求)"""
+        """获取或创建 aiohttp 会话。"""
         if self._session is None or self._session.closed:
             timeout = aiohttp.ClientTimeout(total=15)
             self._session = aiohttp.ClientSession(timeout=timeout)
         return self._session
 
     async def close(self):
-        """关闭会话（幂等，可被 lifecycle 重复调用）"""
+        """关闭会话（幂等）。"""
         if self._session and not self._session.closed:
             await self._session.close()
         self._session = None
 
     async def _request(self, url: str, params: dict) -> Optional[dict]:
-        """通用GET请求 + 限速 + 多Key轮询 + 有上限的 QPS 退避重试（P1-12）"""
+        """GET 请求：限速、多 Key 轮询与有上限的 QPS 退避重试。"""
         if not self.api_key:
             logger.warning("高德地图API密钥未配置")
             return None
 
         for attempt in range(self.MAX_QPS_RETRIES):
-            # 每次尝试都重新限速并轮询 key，避免递归调用导致堆栈无限增长
+            # 每次重试重新限速并轮询 Key，循环而非递归
             await self.rate_limit()
             params["key"] = self.get_next_key()
             params["output"] = "json"
@@ -167,13 +145,9 @@ class UnifiedAMapClient:
         logger.error(f"[高德] QPS 超限重试 {self.MAX_QPS_RETRIES} 次后仍失败 -> {url}")
         return None
 
-    # ==================== 地理编码（带内存缓存） ====================
+    # 地理编码
     async def geocode(self, address: str, city: str = None) -> Optional[str]:
-        """地址 → 经纬度坐标。
-
-        注意：这里只负责「调高德地理编码」本身，不做歧义消解与地址真实性校验；
-        业务侧请优先使用 resolve_location() / resolve_station()。
-        """
+        """地址 → 经纬度；仅调用地理编码，歧义消解与真实性校验见 resolve_location()。"""
         if not address or not str(address).strip():
             return None
         address = str(address).strip()
@@ -183,7 +157,7 @@ class UnifiedAMapClient:
 
         try:
             params = {"address": address}
-            # 使用高德原生 city 参数约束城市，避免把城市名拼进 address 导致串城
+            # 用 city 参数约束城市，不把城市名拼接进 address
             if city:
                 params["city"] = city
             data = await self._request(self.GEOCODE_URL, params)
@@ -200,7 +174,7 @@ class UnifiedAMapClient:
             logger.error(f"geocode 异常: {e}")
             return None
 
-    # ==================== 地址解析（消歧 / 真实性校验 / 车站定位） ====================
+    # 地址解析（消歧 / 真实性校验 / 车站定位）
 
     @staticmethod
     def _is_coord(value: str) -> bool:
@@ -208,7 +182,7 @@ class UnifiedAMapClient:
 
     @staticmethod
     def _address_tokens(address: str) -> set:
-        """从地址中提取用于真实性比对的关键词（去掉泛化词）。"""
+        """提取用于真实性比对的关键词（去掉泛化词）。"""
         text = str(address or "")
         for word in ("旅游攻略", "游玩攻略", "攻略", "路线", "怎么走", "怎么去",
                      "地址", "位置", "附近", "地方", "这里"):
@@ -219,7 +193,7 @@ class UnifiedAMapClient:
         for chunk in text.split():
             if len(chunk) >= 2 and "不存在" not in chunk:
                 tokens.add(chunk)
-            # 只按「的」切分，避免把「不存在」切成「不存」误命中其他 POI
+            # 只按「的」切分，避免把「不存在」切成「不存」
             for part in re.split(r"[的]", chunk):
                 if len(part) >= 2 and "不存在" not in part:
                     tokens.add(part)
@@ -227,7 +201,7 @@ class UnifiedAMapClient:
 
     @classmethod
     def _address_matches(cls, address: str, *texts: str) -> bool:
-        """判断解析结果文本里是否真的包含用户输入的关键词（拦截「不存在的地址」被模糊匹配）。"""
+        """解析结果是否包含输入关键词，拦截被模糊匹配的无效地址。"""
         joined = " ".join(str(t) for t in texts if t)
         if not joined:
             return False
@@ -238,7 +212,7 @@ class UnifiedAMapClient:
 
     @classmethod
     def _pick_poi(cls, address: str, pois: List[Dict], city_hint: Optional[str] = None) -> Optional[Dict]:
-        """从 POI 结果中挑选与输入匹配、且城市一致的首条结果。"""
+        """从 POI 结果中挑选关键词匹配且城市一致的首条。"""
         tokens = cls._address_tokens(address)
         hint = _strip_city_suffix(city_hint or "")
         for poi in pois or []:
@@ -259,13 +233,11 @@ class UnifiedAMapClient:
 
     async def resolve_location(self, address: str, city_hint: str = None,
                                kind: str = "auto") -> Optional[str]:
-        """把用户输入的地址解析成可靠的经纬度坐标。
+        """把地址解析为可靠的 "lng,lat"。
 
-        解决三类问题：
-        1. 歧义地名（西湖 / 人民广场 / 南京路）被高德解析到外省 —— 结合起点城市做 POI 消歧；
-        2. 无效地址（不存在的地址xyz）被模糊匹配到内蒙古 —— 用关键词回验并返回 None；
-        3. 坐标字符串（lng,lat）直接透传。
-        注意：城市名本身（北京/上海/杭州）允许跨城解析，不会被起点城市带偏。
+        - 歧义地名结合起点城市做 POI 消歧；
+        - 无效地址用关键词回验，匹配不上返回 None；
+        - 坐标字符串原样透传；城市名本身允许跨城解析。
         """
         if not address or not str(address).strip():
             return None
@@ -283,7 +255,7 @@ class UnifiedAMapClient:
             formatted = _as_text(plain_info.get("formatted_address"))
             rcity = _strip_city_suffix(_as_text(plain_info.get("city")))
             addr_norm = address[:-1] if address.endswith("市") else address
-            # 地址本身就是城市名（如「杭州」「上海」）：允许跨城解析
+            # 城市名本身（如「杭州」）允许跨城解析
             is_city_level = bool(rcity) and addr_norm.startswith(rcity[:2]) and len(addr_norm) <= len(rcity) + 1
             consistent = (not hint) or rcity == hint or hint in addr_norm or is_city_level
             plain_ok = self._address_matches(address, formatted) and consistent
@@ -291,7 +263,7 @@ class UnifiedAMapClient:
                 return plain
 
         if hint:
-            # 歧义地名：用起点城市约束做 POI 搜索（高德 geocode 的 city 参数对地标不精准）
+            # 歧义地名：结合起点城市做 POI 搜索
             pois = await self.search_poi(address, city=hint)
             best = self._pick_poi(address, pois, city_hint=hint)
             if best:
@@ -314,7 +286,7 @@ class UnifiedAMapClient:
 
     @staticmethod
     def _pick_station_poi(station_name: str, pois: List[Dict]) -> Optional[Dict]:
-        """从 POI 结果里挑选真正的火车站主体，剔除进站口/售票厅/地铁站等附属设施。"""
+        """从 POI 结果中挑出火车站主体，排除进站口、售票厅等附属设施。"""
         junk = ("改签", "售票", "检票", "进站", "出站", "入口", "出口", "通道", "停车场",
                 "地铁", "公交", "出租", "服务台", "自助", "候车", "卫生间", "厕所",
                 "便利店", "餐厅", "商店", "派出所", "警务", "寄存", "广场", "货运", "站前")
@@ -342,7 +314,7 @@ class UnifiedAMapClient:
         return candidates[0][1]
 
     async def resolve_station(self, station_name: str, city_hint: str = None) -> Optional[str]:
-        """车站名 → 站体坐标（优先高德 POI 火车站类型，避免 geocode 落到市政府/公交站）。"""
+        """车站名 → 站体坐标（优先 POI 火车站类型）。"""
         name = (station_name or "").strip()
         if not name:
             return None
@@ -356,7 +328,7 @@ class UnifiedAMapClient:
             if best:
                 return _as_text(best.get("location"))
 
-        # 兜底：geocode 结果仅在文本确实包含该站名时采用
+        # geocode 兜底：文本须包含站名
         loc = await self.geocode(name)
         if loc:
             info = await self.regeocode(loc)
@@ -366,21 +338,16 @@ class UnifiedAMapClient:
         return None
 
     async def regeocode(self, location: str) -> Optional[Dict]:
-        """
-        逆地理编码：坐标转地址（带缓存）
-        """
+        """逆地理编码：坐标 → 结构化地址（带缓存）。"""
         cache_key = f"regeo_{location}"
         if cache_key in self.GEO_CACHE:
             return self.GEO_CACHE[cache_key]
 
-        # 🔥 修复：只校验坐标格式，不拦截正常地址
         try:
-            # 简单判断是否是经纬度格式：xx.xx,yy.yy
             if "," not in location:
                 logger.error(f"regeocode 传入的不是坐标: {location}")
                 return None
 
-            # 不再用外部校验器，避免误杀
             lng, lat = location.split(",")
             float(lng.strip())
             float(lat.strip())
@@ -396,7 +363,7 @@ class UnifiedAMapClient:
         if data.get("status") == "1":
             regeocode = data.get("regeocode", {})
             address_component = regeocode.get("addressComponent", {})
-            # 高德对直辖市返回 city=[]，统一在 SDK 边界归一（DEF-02）
+            # 直辖市 city 可能为空列表，取 province 兜底
             province = _as_text(address_component.get("province"))
             city = _as_text(address_component.get("city")) or province
             res = {
@@ -417,7 +384,7 @@ class UnifiedAMapClient:
 
         logger.warning(f"逆地理编码失败: {data.get('info', '')}")
         return None
-    # ==================== 路线规划 ====================
+    # 路线规划
     async def driving_route(self, origin: str, destination: str) -> Optional[Dict]:
         params = {"origin": origin, "destination": destination}
         return await self._request(self.CAR_URL, params)
@@ -431,14 +398,14 @@ class UnifiedAMapClient:
         }
         return await self._request(self.TRANSIT_URL, params)
 
-    # ==================== IP定位 ====================
+    # IP 定位
     async def locate_by_ip(self) -> Dict:
         data = await self._request(self.GPS_URL, {})
         if not data:
             return {"status": "error", "error": "IP定位请求失败"}
 
         if data.get("status") == "1":
-            # 高德对直辖市/无数据场景可能返回空列表而不是字符串，统一归一
+            # 空列表字段统一归一
             province = _as_text(data.get("province"))
             city = _as_text(data.get("city"))
             district = _as_text(data.get("district"))
@@ -466,7 +433,7 @@ class UnifiedAMapClient:
 
         return {"status": "error", "error": _as_text(data.get("info")) or "IP定位失败"}
 
-    # ==================== 坐标转换 ====================
+    # 坐标转换
     async def convert_coords(self, location: str, from_coordsys: str = "gps") -> Dict:
         params = {"locations": location, "coordsys": from_coordsys}
         data = await self._request(self.COORD_CONVERT_URL, params)
@@ -483,7 +450,7 @@ class UnifiedAMapClient:
 
         return {"status": "error", "error": data.get("info", "坐标转换失败")}
 
-    # ==================== 距离测量 ====================
+    # 距离测量
     async def measure_distance(self, origins: List[str], destination: str) -> Optional[List[Dict]]:
         params = {"origins": "|".join(origins), "destination": destination}
         data = await self._request(self.DISTANCE_URL, params)
@@ -494,13 +461,13 @@ class UnifiedAMapClient:
             return data.get("results", [])
         return None
 
-    # ==================== POI搜索 ====================
+    # POI 搜索
     async def search_poi(self, keywords: str, city: Optional[str] = None, type_: Optional[str] = None) -> List[Dict]:
         params = {"keywords": keywords, "extensions": "all"}
         if city:
             params["city"] = city
         if type_:
-            # 高德 place/text 的 POI 类型参数名是 types（原实现误写成 type）
+            # 高德 POI 类型参数名为 types
             params["types"] = type_
 
         data = await self._request(self.PLACE_TEXT_URL, params)
@@ -557,7 +524,7 @@ class UnifiedAMapClient:
             loc = _as_text(item.get("location"))
             if not name or not loc:
                 continue
-            # 只保留真正的火车站主体，过滤「北京站改签窗口3」「XX站(西检票厅)」等附属设施
+            # 只保留火车站主体，过滤改签窗口、售票厅等附属设施
             if "火车站" not in ptype or "货运" in ptype:
                 continue
             if any(w in name for w in junk):
@@ -575,11 +542,9 @@ class UnifiedAMapClient:
             pass
         return unique
 
-    # ==================== 便捷入口（原 AmapRouteTool） ====================
+    # 便捷入口
     async def get_gps_coordinates(self, address: str, city: str = "") -> Dict:
-        """
-        获取指定地址的GPS坐标
-        """
+        """地址 → GPS 坐标（经纬度与格式化信息）。"""
         location = await self.resolve_location(address, city_hint=city or None)
         if location:
             lng, lat = location.split(",")
@@ -595,10 +560,7 @@ class UnifiedAMapClient:
         return {"status": "error", "error": "无法获取GPS坐标", "address": address}
 
     async def smart_route(self, query: str) -> str:
-        """
-        智能路线规划
-        支持：北京到上海 / 到上海（自动用当前IP位置做起点）
-        """
+        """自然语言路线规划：支持「北京到上海」「到上海」（起点取当前 IP 位置）。"""
         query = query.strip()
 
         if "到" not in query:

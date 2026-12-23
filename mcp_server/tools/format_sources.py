@@ -1,7 +1,4 @@
-"""
-mcp_server/tools/format_sources.py
-参考来源格式化工具。
-"""
+"""参考来源格式化工具。"""
 from datetime import datetime
 
 from mcp_server.instance import mcp
@@ -9,13 +6,10 @@ from mcp_server.instance import mcp
 
 @mcp.tool()
 def format_sources(sources: list[dict]) -> str:
-    """格式化参考来源 - 为攻略添加规范的来源引用
+    """把来源列表格式化为规范的引用文本。
 
     Args:
-        sources: 来源列表，每个包含 title, url
-
-    Returns:
-        格式化后的来源文本
+        sources: 来源列表，每项含 title、url
     """
     today = datetime.now().strftime("%Y-%m-%d")
     if not sources:

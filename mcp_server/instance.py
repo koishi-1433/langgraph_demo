@@ -1,7 +1,4 @@
-"""
-mcp_server/instance.py
-FastMCP 实例：所有工具、Prompt、Resource 都注册到这个实例上。
-"""
+"""FastMCP 实例：工具、Prompt、Resource 统一注册于此。"""
 from fastmcp import FastMCP
 
 from config.settings import settings

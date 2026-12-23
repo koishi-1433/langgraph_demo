@@ -1,13 +1,4 @@
-"""
-智能路径规划模块 - 火车路线修复版
-===============
-
-修复内容：
-1. 三段式输出：市内→火车→市内
-2. 总距离显示城市间总距离（不是仅到车站）
-3. 第一段显示从城市中心点到出发站的驾车距离/用时
-4. 第三段显示从到达站到目的地
-"""
+"""路线规划：火车按「市内 → 火车 → 市内」三段展示，总距离取城市间距离。"""
 import logging
 from datetime import datetime
 from typing import Dict, List, Optional
@@ -20,12 +11,12 @@ logger = logging.getLogger(__name__)
 
 
 class RoutePlanningResult:
-    """路径规划结果"""
+    """路线规划结果。"""
 
     def __init__(self):
         self.transport_mode = ""
-        self.total_distance = 0.0  # km - 城市间总距离
-        self.total_duration = 0  # minutes - 总耗时（含市内+火车）
+        self.total_distance = 0.0  # km
+        self.total_duration = 0  # minutes
         self.total_cost = 0.0  # CNY
         self.walking_distance = 0.0  # meters
         self.route_details = []
@@ -33,12 +24,10 @@ class RoutePlanningResult:
         self.train_info = None
         self.error = None
         self.raw_response = None
-        # 数据质量标记（P1-11）：real=实时数据 / estimated=含估算 / failed=规划失败
-        # 默认 real：driving / transit 分支数据来自高德实时接口。
+        # 数据质量：real / partial / estimated / failed
         self.data_quality = "real"
         self.is_realtime = True
         self.warnings: List[str] = []
-        # ✅ 新增：三段式详细信息
         self.segment_1 = {}  # 市内到出发站
         self.segment_2 = {}  # 火车段
         self.segment_3 = {}  # 到达站到目的地
@@ -88,7 +77,7 @@ class RoutePlanningResult:
 
 
 class RoutePlanner:
-    """智能路径规划器 - 火车路线修复版"""
+    """路线规划器：驾车 / 公交 / 火车三模式。"""
 
     def __init__(self, amap_key: str = None, enable_train_info: bool = True, enable_static_map: bool = True):
         self.amap_key = amap_key
@@ -112,7 +101,7 @@ class RoutePlanner:
             self.train_client = None
 
     async def close(self):
-        """统一释放底层 HTTP 会话（P1-12）：必须在创建它们的事件循环内调用"""
+        """释放底层 HTTP 会话（需与创建时处于同一事件循环）。"""
         for name, client in (("amap", self.amap), ("12306", self.train_client)):
             if client and hasattr(client, "close"):
                 try:
@@ -121,7 +110,7 @@ class RoutePlanner:
                     logger.debug(f"关闭 {name} 会话时出现异常（已忽略）: {e}")
 
     async def _city_hint_from_loc(self, location: Optional[str]) -> Optional[str]:
-        """从坐标反查所在城市，用于目的地消歧（如 杭州→西湖）。"""
+        """坐标 → 所在城市，用于目的地消歧。"""
         if not location:
             return None
         try:
@@ -172,7 +161,7 @@ class RoutePlanner:
             return await self._plan_train_route(start, end, start_loc, end_loc, date, user_real_location)
 
     def _clean_end_name(self, end: str) -> str:
-        """清洗终点名称 - 强净化，剔除无用后缀、剔除站字"""
+        """清洗终点名：去掉口语后缀与末尾「站」。"""
         if not end:
             return end
         end = end.strip()
@@ -187,13 +176,13 @@ class RoutePlanner:
         for suffix in suffixes:
             if end.endswith(suffix):
                 end = end[:-len(suffix)].strip()
-        # 关键：去掉末尾「站」字，适配12306编码库
+        # 12306 站名不含「站」
         if end.endswith("站"):
             end = end[:-1].strip()
         return end
 
     def _clean_start_name(self, start: str) -> str:
-        """清洗起点名称 - 强净化，剔除前缀后缀、剔除站字"""
+        """清洗起点名：去掉前缀、后缀与末尾「站」。"""
         if not start:
             return start
         start = start.strip()
@@ -205,21 +194,21 @@ class RoutePlanner:
         for suffix in suffixes:
             if start.endswith(suffix):
                 start = start[:-len(suffix)].strip()
-        # 关键：去掉末尾「站」字
+        # 12306 站名不含「站」
         if start.endswith("站"):
             start = start[:-1].strip()
         return start
 
     def _clean_station_name(self, name: str) -> str:
-        """超强净化车站名：只保留城市+站，砍掉所有多余文字"""
+        """车站名净化：保留「城市 + 站」，去掉附属设施描述。"""
         import re
         if not name:
             return ""
-        # 去掉括号内的补充说明：泉州东站(进站口) -> 泉州东站
+        # 去掉括号内的补充说明
         name = re.sub(r'[（(][^）)]*[）)]', '', str(name))
         name = re.sub(r'[a-zA-Z0-9]', '', name)
         name = re.sub(r'[·•\-\s]+', '', name)
-        # 在附属设施关键词处截断：泉州站自助售票厅 -> 泉州站
+        # 在附属设施关键词处截断
         cut = re.split(r'改签|售票|检票|进站|出站|入口|出口|通道|广场|停车场|自助|候车|地铁|公交|出租|服务台', name)[0]
         cut = cut.strip()
         if not cut:
@@ -232,12 +221,9 @@ class RoutePlanner:
 
     async def _plan_train_route(self, start: str, end: str, start_loc: str, end_loc: str,
                                 date: str, user_real_location: str = None) -> "RoutePlanningResult":
-        """
-        规划火车路线 - 三段式完整版
+        """规划火车路线：市中心 → 起点站 → 终点站 → 市中心。
 
-        核心逻辑：
-        - 有起点：市中心(start_loc) → 起点站 → 终点站 → 市中心(end_loc)
-        - 无起点：定位(real_start_loc) → 附近站 → 终点站 → 市中心(end_loc)
+        无起点时用定位坐标替代市中心，并选择附近车站。
         """
         result = RoutePlanningResult()
         result.transport_mode = "Train Travel"
@@ -249,28 +235,24 @@ class RoutePlanner:
                 result.is_realtime = False
                 return result
 
-            # ==================== 1. 确定起点类型和坐标 ====================
+            # 1. 起点与坐标
             has_start = bool(start and start.strip() and start != "当前定位")
 
             if has_start:
-                # 有起点：使用城市中心坐标作为 segment_1 起点
-                segment1_from = start  # 显示用：城市名
-                real_start_loc = start_loc  # 导航用：城市中心坐标
+                segment1_from = start  # 展示名
+                real_start_loc = start_loc  # 城市中心坐标
                 logger.info(f"📍 有起点城市: {start}, 城市中心坐标: {real_start_loc}")
             elif user_real_location and user_real_location.strip():
-                # 无起点但有GPS：使用GPS坐标
+                # 无起点但有 GPS
                 segment1_from = "当前定位"
                 real_start_loc = user_real_location
                 logger.info(f"📍 无起点，使用GPS坐标: {real_start_loc}")
             else:
-                # 兜底：用 start_loc（可能是IP定位的城市中心）
                 segment1_from = "当前定位"
                 real_start_loc = start_loc
                 logger.info(f"📍 无起点，使用默认坐标: {real_start_loc}")
 
-            # ==================== 2. 车站映射表 ====================
-            # 注意：必须使用带「站」字的完整站名。高德 geocode 对「北京南」会解析失败，
-            # 对「西安北」「上海虹桥」会落到市政府/片区，只有车站全名或 POI 搜索才准确。
+            # 2. 城市 → 车站映射（使用带「站」的完整站名，便于 POI 解析）
             city_station_map = {
                 "北京": "北京南站", "上海": "上海虹桥站",
                 "天津": "天津站", "重庆": "重庆北站",
@@ -284,49 +266,43 @@ class RoutePlanner:
                 "苏州": "苏州站", "宁波": "宁波站",
             }
 
-            # ==================== 3. 确定起点站 ====================
+            # 3. 起点站
             start_station_location = None
 
             if has_start and start in city_station_map:
-                # 有起点且在映射表：直接用映射的车站，坐标通过车站 POI 解析
+                # 映射表命中：用映射车站并解析站体坐标
                 train_station_from = city_station_map[start]
                 start_station_location = await self.amap.resolve_station(train_station_from, city_hint=start)
                 logger.info(f"🏙️ 起点城市映射: {start} -> {train_station_from} ({start_station_location})")
             else:
-                # 无起点 或 不在映射表：搜索附近车站
+                # 否则搜索附近车站
                 start_stations = await self.amap.find_train_stations(real_start_loc, radius=80000)
                 if start_stations:
-                    # 找到附近车站
                     nearest_station = start_stations[0]
                     raw_name = nearest_station.get("name", "")
-                    # 净化车站名
                     train_station_from = self._clean_station_name(raw_name)
                     start_station_location = nearest_station.get("location", real_start_loc)
                     logger.info(f"🚉 附近车站: {raw_name} -> 净化后: {train_station_from} ({start_station_location})")
                 else:
-                    # 没找到车站，用起点城市名兜底
+                    # 未找到车站则用城市名兜底
                     train_station_from = start if has_start else "未知站点"
                     start_station_location = real_start_loc
                     logger.warning(f"⚠️ 未找到附近车站，使用: {train_station_from}")
 
-            # ==================== 4. 确定终点站 ====================
-            # 净化终点名
+            # 4. 终点站
             end_clean = self._clean_end_name(end)
 
             if end_clean in city_station_map:
-                # 终点在映射表
                 train_station_to = city_station_map[end_clean]
                 logger.info(f"🏙️ 终点城市映射: {end_clean} -> {train_station_to}")
             else:
-                # 终点不在映射表，尝试净化后使用
                 train_station_to = self._clean_station_name(end_clean)
                 logger.info(f"🚉 终点车站: {train_station_to}")
 
             end_station_loc = await self.amap.resolve_station(train_station_to, city_hint=end_clean)
 
-            # ==================== 5. 计算三段距离/时长 ====================
+            # 5. 三段距离与时长
 
-            # 第1段：起点 → 起点站
             seg1_dist = 0.0
             seg1_dur = 0.0
             if real_start_loc and start_station_location:
@@ -337,11 +313,8 @@ class RoutePlanner:
                     seg1_dur = float(path.get("duration", 0)) / 60
                     logger.info(f"🚗 第1段: {seg1_dist:.1f}km, {seg1_dur:.0f}min")
 
-            # 第2段：城市间直线距离（用于显示）
             city_distance = self._calculate_straight_distance(start_loc, end_loc)
 
-            # 第3段：终点站 → 终点市中心（估算）
-            # 尝试获取终点车站到终点市中心的距离
             seg3_dist = 15.0
             seg3_dur = 30.0
             if end_station_loc and end_loc:
@@ -352,22 +325,20 @@ class RoutePlanner:
                     seg3_dur = float(path.get("duration", 0)) / 60
                     logger.info(f"🚗 第3段: {seg3_dist:.1f}km, {seg3_dur:.0f}min")
 
-            # ==================== 6. 查询火车信息（内置 12306 技能） ====================
+            # 6. 查询 12306 车次
             train_info = await self._get_train_schedule(date, train_station_from, train_station_to)
             train_cost = 0.0
             if train_info and train_info.get("success") and train_info.get("trains"):
                 best_train = train_info["trains"][0]
                 result.train_info = best_train
-                # 车次 / 时刻 / 余票来自 12306 实时查询；但 12306 余票接口不返回票价，
-                # 票价只能按距离估算 → 整体降级为 partial，不冒充全实时（P1-11）
+                # 车次与余票为实时数据；票价无接口，按距离估算，故标记 partial
                 train_cost = estimate_train_cost(start_station_location, end_loc)
                 result.data_quality = "partial"
                 result.is_realtime = False
                 result.warnings.append("车次/余票为 12306 实时数据，票价为按距离估算（12306 余票接口不返回票价）")
                 logger.info(f"🚄 查询到 {len(train_info['trains'])} 趟列车")
             else:
-                # P1-11：绝不编造车次/时刻/票价。查不到就明确标记不可用，
-                # 只保留可解释的距离估算，并把结果降级为 estimated。
+                # 查不到车次时不编造，仅保留距离估算并标记 estimated
                 result.train_info = None
                 result.data_quality = "estimated"
                 result.is_realtime = False
@@ -378,14 +349,13 @@ class RoutePlanner:
                 result.warnings.append("火车段时长与费用为按距离估算，非实时数据")
                 logger.warning("⚠️ 未查询到火车信息，结果标记 estimated（不再填充假车次）")
 
-            # ==================== 7. 计算总费用/距离/时长 ====================
+            # 7. 汇总费用、距离与时长
             train_duration_min = (
                 self._parse_train_duration(result.train_info.get("duration", "0"))
                 if result.train_info else 0
             )
             if train_duration_min <= 0:
-                # 历史上 "4-6 hours" 解析为 0，导致 600km 显示「0 分钟 / 总耗时 45 分钟」。
-                # 无法解析或查不到实时车次时，用基于距离的合理估算并明确标注。
+                # 时长无法解析或无实时车次时，按距离估算并标注
                 train_duration_min = self._estimate_train_duration(city_distance)
                 result.warnings.append(
                     f"火车段按 {city_distance:.0f}km / 高铁约 250km·h⁻¹ 估算约 {train_duration_min} 分钟"
@@ -397,9 +367,8 @@ class RoutePlanner:
             if not result.is_realtime:
                 result.warnings.append("总耗时/总费用包含估算成分，仅供出行参考")
 
-            # ==================== 8. 组装三段式结果 ====================
+            # 8. 组装三段结果
 
-            # 第1段：起点 → 起点站
             result.segment_1 = {
                 "step": 1,
                 "icon": "🚗",
@@ -411,7 +380,6 @@ class RoutePlanner:
                 "detail": f"从 {segment1_from} 驾车前往 {train_station_from}，约 {seg1_dist:.1f}km，{int(seg1_dur)}分钟"
             }
 
-            # 第2段：起点站 → 终点站
             result.segment_2 = {
                 "step": 2,
                 "icon": "🚄",
@@ -423,7 +391,6 @@ class RoutePlanner:
                 "detail": self._format_train_detail(result.train_info)
             }
 
-            # 第3段：终点站 → 终点市中心
             result.segment_3 = {
                 "step": 3,
                 "icon": "🚗",
@@ -488,11 +455,10 @@ class RoutePlanner:
             return result
 
     def _parse_train_duration(self, duration_str: str) -> int:
-        """解析火车时长字符串为分钟数"""
+        """火车时长字符串 → 分钟数。"""
         try:
             if not duration_str or duration_str == "--":
                 return 0
-            # 处理格式如 "05:53" 或 "5小时53分"
             if ":" in duration_str:
                 parts = duration_str.split(":")
                 hours = int(parts[0])
@@ -503,7 +469,7 @@ class RoutePlanner:
             return 0
 
     def _format_train_detail(self, train_info: dict) -> str:
-        """格式化火车详情（无实时车次时明确告知，不编造）"""
+        """火车段详情文本（无实时车次时如实说明）。"""
         if not train_info:
             return (
                 "⚠️ 实时车次暂不可用（12306 查询失败）\n"
@@ -556,7 +522,7 @@ class RoutePlanner:
                 result.data_quality = "failed"
                 result.is_realtime = False
                 return result
-            # 公交接口必须传起点城市：优先用起点坐标反查的行政区城市，避免跨省串城
+            # 公交查询须传起点城市，用起点坐标反查得到
             city = ""
             regeo = await self.amap.regeocode(start_loc)
             if isinstance(regeo, dict):
@@ -641,8 +607,7 @@ class RoutePlanner:
             best_path = paths[0]
             result.total_distance = float(best_path.get("distance", 0)) / 1000
             result.total_duration = int(float(best_path.get("duration", 0)) / 60)
-            # 高德仅返回路桥费（tolls），市内道路常为 0；统一改为按里程估算油费+路桥费，
-            # 并明确标记为 partial，不再把 ¥0 当成"实时总费用"（P1-11）
+            # 按里程估算总费用（油费 + 路桥费），标记 partial
             tolls = float(best_path.get("tolls", 0) or 0)
             result.total_cost = round(max(50.0, result.total_distance * 0.8), 2)
             result.data_quality = "partial"
@@ -664,7 +629,7 @@ class RoutePlanner:
         return result
 
     async def _plan_train_route_fallback(self, start: str, end: str, date: str) -> "RoutePlanningResult":
-        """火车路线兜底方案 - 使用内置 12306 技能客户端"""
+        """火车路线兜底：仅用 12306 客户端给出车次。"""
         result = RoutePlanningResult()
         result.transport_mode = "Train Travel (Basic)"
         try:
@@ -672,7 +637,6 @@ class RoutePlanner:
                 result.error = "火车票查询功能未启用"
                 return result
 
-            # 直接调用查询方法（底层为技能脚本子进程，无需手动管理会话）
             query_from = start[:-1] if str(start).endswith("站") else start
             query_to = end[:-1] if str(end).endswith("站") else end
             train_info = await self.train_client.query_train_schedule(
@@ -704,13 +668,12 @@ class RoutePlanner:
         return result
 
     async def _get_train_schedule(self, date: str, from_station: str, to_station: str) -> Optional[Dict]:
-        """使用内置 12306 技能客户端异步查询火车时刻表 / 余票"""
+        """经 12306 客户端查询时刻表与余票。"""
         if not self.enable_train_info or not self.train_client:
             logger.warning("⚠️ 12306 客户端未启用，跳过火车查询")
             return None
         try:
-            # 12306 技能识别「北京南 / 上海虹桥」这类不带「站」的站名（如「北京南站」会报 Station not found）；
-            # 路线展示层保留带「站」的完整名称，查询前统一去掉结尾的「站」以适配技能接口
+            # 技能接口要求站名不带「站」，查询前统一去掉
             query_from = from_station[:-1] if str(from_station).endswith("站") else from_station
             query_to = to_station[:-1] if str(to_station).endswith("站") else to_station
             result = await self.train_client.query_train_schedule(
@@ -733,13 +696,7 @@ class RoutePlanner:
             return None
 
     def _estimate_train_duration(self, distance_km: float) -> int:
-        """
-        按距离估算火车段耗时（分钟）——仅在拿不到实时车次时使用，且必须标注为估算。
-
-        高铁运营速度约 250km/h，另加 40 分钟进出站/候车缓冲；下限 60 分钟。
-        这个值只用于让「总耗时」不出现 600km 却显示 0 分钟这类荒谬结果，
-        绝不会被当作真实车次时刻呈现给用户。
-        """
+        """按距离估算火车段耗时：约 250km/h，另加 40 分钟缓冲，下限 60 分钟。"""
         try:
             if distance_km <= 0:
                 return 0
@@ -755,10 +712,9 @@ class RoutePlanner:
         return address[:2] if len(address) >= 2 else address
 
     def _parse_transit_segments(self, segments: List[Dict], start: str, end: str) -> List[str]:
-        """解析高德公交/地铁换乘明细。
+        """解析高德公交 / 地铁换乘明细。
 
-        注意：高德每个 segment 同时带有 walking / bus / railway / taxi 键，
-        必须逐项解析（buslines 有内容时就是地铁/公交段），不能命中 walking 就跳过。
+        每个 segment 可能同时含 walking / bus / railway / taxi，需逐项解析。
         """
         details = [
             f"公共交通：{start} → {end}",
@@ -769,7 +725,6 @@ class RoutePlanner:
             if not isinstance(segment, dict):
                 continue
 
-            # 1) 步行
             walking = segment.get("walking")
             if isinstance(walking, list):
                 walking = walking[0] if walking else {}
@@ -780,7 +735,6 @@ class RoutePlanner:
                     details.append(f"  {step}. 步行约 {w_dist:.0f}m（约 {w_dur} 分钟）")
                     step += 1
 
-            # 2) 地铁 / 公交（bus.buslines 非空才代表真正乘车段）
             bus = segment.get("bus")
             if isinstance(bus, list):
                 bus = bus[0] if bus else {}
@@ -806,13 +760,11 @@ class RoutePlanner:
                     if alt_name:
                         details.append(f"     备选线路：{alt_name}")
 
-            # 3) 城际铁路（高德长途公交方案偶尔会带 railway）
             railway = segment.get("railway")
             if isinstance(railway, dict) and railway.get("name"):
                 details.append(f"  {step}. 乘坐 {railway.get('name')}")
                 step += 1
 
-            # 4) 出租车段
             taxi = segment.get("taxi")
             if isinstance(taxi, dict) and taxi.get("distance"):
                 t_dist = float(taxi.get("distance") or 0)

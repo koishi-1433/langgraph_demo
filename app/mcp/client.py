@@ -1,9 +1,4 @@
-"""
-client.py
-MCP 客户端，支持双模式：
-- 同进程模式（内部调用，无网络开销）
-- HTTP Streamable HTTP 模式（外部连接）
-"""
+"""MCP 客户端：支持同进程直连与远程 Streamable HTTP 两种模式。"""
 from contextlib import asynccontextmanager
 from typing import Optional, List, Any, Dict, Union
 
@@ -13,11 +8,10 @@ from config.logging import get_logger
 
 logger = get_logger(__name__)
 
-# ==================== Streamable HTTP 客户端 ====================
 
 
 class MCPStreamHTTPClient:
-    """Streamable HTTP 模式的 MCP 客户端（通过 HTTP 连接远程服务器）"""
+    """远程 MCP 客户端（Streamable HTTP）。"""
 
     def __init__(self, server_url: str = "http://localhost:9000"):
         self.server_url = server_url.rstrip("/")
@@ -31,8 +25,7 @@ class MCPStreamHTTPClient:
     async def connect(self):
         try:
             logger.info(f"连接 MCP 服务器 (Streamable HTTP): {self.server_url}...")
-            # FastMCP 3.x 必须显式指定传输：根 URL 会被推断成另一种协议，
-            # 与旧 SSE 服务端端点不匹配导致初始化超时（DEF-03）。
+            # 显式指定传输类型，避免根 URL 被推断为其他协议
             from fastmcp.client.transports import StreamableHttpTransport
             url = (self.server_url if self.server_url.rstrip("/").endswith("/mcp")
                    else f"{self.server_url.rstrip('/')}/mcp")
@@ -103,11 +96,10 @@ class MCPStreamHTTPClient:
             return ""
 
 
-# ==================== 同进程客户端（直连 server 实例） ====================
 
 
 class MCPInProcessClient:
-    """同进程 MCP 客户端（直连 server 实例，零网络开销）"""
+    """同进程 MCP 客户端。"""
 
     def __init__(self):
         self.client: Optional[Client] = None
@@ -189,15 +181,13 @@ class MCPInProcessClient:
             return ""
 
 
-# ==================== 全局实例 ====================
-# 默认使用同进程模式（零开销）；MCP_HTTP_URL 由 Settings 统一读取（.env），
-# 非空时切换到远程 HTTP 模式。全系统只在此处决定传输模式。
+# 默认同进程直连；MCP_HTTP_URL 非空时切换为远程模式
 
 _MCP_HTTP_URL = settings.MCP_HTTP_URL
 
 
 def create_mcp_client():
-    """根据环境变量创建合适的 MCP 客户端"""
+    """按配置创建 MCP 客户端。"""
     if _MCP_HTTP_URL:
         logger.info(f"使用 Streamable HTTP 模式连接: {_MCP_HTTP_URL}")
         return MCPStreamHTTPClient(server_url=_MCP_HTTP_URL)
@@ -210,7 +200,7 @@ _client_instance: Optional[Union[MCPInProcessClient, MCPStreamHTTPClient]] = Non
 
 
 def get_mcp_client():
-    """获取全局 MCP 客户端实例"""
+    """获取全局 MCP 客户端。"""
     global _client_instance
     if _client_instance is None:
         _client_instance = create_mcp_client()

@@ -1,12 +1,4 @@
-"""
-大模型客户端工具类：
-分离：（符合单一职责原则）
-    '模型的连接'（LLMClient）和 '模型的配置'（LLMClientFactory）
-
-全项目唯一的 LLM 出口：所有 Agent / 工作流都通过 LLMClientFactory 取得客户端，
-底层统一使用 .env 中的 CHATGPT_FREE_API_KEY（chatanywhere，OpenAI 兼容协议）。
-更换模型或服务商只需改 .env 的三个 CHATGPT_FREE_* 变量，无需改业务代码。
-"""
+"""LLM 客户端与工厂：全项目唯一的 LLM 出口，统一读取 .env 的 CHATGPT_FREE_* 配置。"""
 from typing import Optional, List
 
 from langchain_core.messages import BaseMessage
@@ -20,12 +12,7 @@ logger = get_logger(__name__)
 
 
 def _normalize_base_url(url: str) -> str:
-    """
-    规范化 OpenAI 兼容端点。
-
-    ChatOpenAI 会在 base_url 后直接拼接 /chat/completions，
-    因此必须保证末尾带 /v1；兼容 .env 中只写域名根路径的情况。
-    """
+    """规范化 OpenAI 兼容端点：补全 /v1 后缀。"""
     base = (url or "").strip().rstrip("/")
     if not base:
         raise ValueError("CHATGPT_FREE_BASE_URL 为空，请在 .env 中配置")
@@ -37,9 +24,9 @@ def _normalize_base_url(url: str) -> str:
 
 
 class LLMClient:
-    """大模型客户端统一接口（ChatGPT Free / OpenAI 兼容）"""
+    """LLM 客户端。"""
 
-    # 历史代码曾传入 "openai" / "dashscope" / "myapi"，统一视为同一服务，避免旧调用点报错
+    # 兼容多个 provider 别名
     _PROVIDER_ALIASES = {"chatgpt_free", "chatgpt", "free", "openai", "dashscope", "myapi"}
 
     def __init__(self,
@@ -61,7 +48,6 @@ class LLMClient:
                 "CHATGPT_FREE_API_KEY 未配置或仍是占位值，请在 .env 中填入有效的 ChatGPT Free 密钥"
             )
 
-        # base_url 与 model 均来自新配置；model 允许调用点临时覆盖
         self.base_url = _normalize_base_url(settings.CHATGPT_FREE_BASE_URL)
         self.model = model or settings.CHATGPT_FREE_MODEL_NAME
 
@@ -73,11 +59,11 @@ class LLMClient:
             base_url=self.base_url,
             timeout=settings.LLM_TIMEOUT,
         )
-        # 只记录模型与端点，绝不打印密钥
+        # 不打印密钥
         logger.info(f"初始化 ChatGPT Free 客户端，模型：{self.model}，端点：{self.base_url}")
 
     def invoke(self, prompt: str) -> str:
-        """同步调用LLM"""
+        """同步调用。"""
         try:
             logger.debug(f"调用{self.provider}模型：{self.model}")
             response = self.llm.invoke(prompt)
@@ -90,7 +76,7 @@ class LLMClient:
 
     @retry(wait=wait_random_exponential(min=1, max=60), stop=stop_after_attempt(3))
     async def ainvoke(self, prompt: str) -> str:
-        """异步调用LLM"""
+        """异步调用。"""
         try:
             logger.debug(f"异步调用{self.provider}模型：{self.model}")
             response = await self.llm.ainvoke(prompt)
@@ -102,15 +88,7 @@ class LLMClient:
             raise
 
     async def astream(self, prompt: str):
-        """
-        异步流式调用LLM
-
-        Args:
-            prompt: 提示词
-
-        Yields:
-            生成的文本片段
-        """
+        """异步流式调用，逐段产出文本。"""
         try:
             logger.debug(f"流式调用{self.provider}模型{self.model}")
             async for chunk in self.llm.astream(prompt):
@@ -121,7 +99,7 @@ class LLMClient:
             raise
 
     def stream(self, messages: List[BaseMessage], **kwargs):
-        """同步流式调用LLM（兼容旧接口）"""
+        """同步流式调用。"""
         try:
             logger.debug(f"流式调用{self.provider}模型{self.model}")
             for chunk in self.llm.stream(messages, **kwargs):
@@ -133,7 +111,7 @@ class LLMClient:
 
 
 class LLMClientFactory:
-    """LLM客户端工厂（全部基于 CHATGPT_FREE_API_KEY）"""
+    """LLM 客户端工厂。"""
 
     @staticmethod
     def create_intent_recognizer() -> LLMClient:

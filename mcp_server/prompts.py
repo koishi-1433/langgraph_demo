@@ -1,7 +1,4 @@
-"""
-mcp_server/prompts.py
-MCP Prompts：旅游攻略整合与路线规划提示词。
-"""
+"""MCP Prompts：攻略整合与路线规划提示词。"""
 from mcp_server.instance import mcp
 
 

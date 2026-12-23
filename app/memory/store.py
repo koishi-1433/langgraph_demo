@@ -1,7 +1,4 @@
-"""
-store.py
-文件存储层 — 按 session 分文件读写 JSON 格式的对话历史
-"""
+"""会话存储：按 session 分文件读写 JSON 对话历史。"""
 import json
 import os
 import uuid
@@ -13,7 +10,7 @@ from config.settings import PROJECT_ROOT
 
 
 class SessionStore:
-    """会话文件存储"""
+    """会话文件存储。"""
 
     def __init__(self, base_dir: Optional[str] = None):
         if base_dir is None:
@@ -21,7 +18,6 @@ class SessionStore:
         self.base_dir = base_dir
         os.makedirs(self.base_dir, exist_ok=True)
 
-    # ── 路径 ──────────────────────────────────
 
     def _session_path(self, session_id: str) -> str:
         return os.path.join(self.base_dir, f"{session_id}.json")
@@ -29,7 +25,6 @@ class SessionStore:
     def _index_path(self) -> str:
         return os.path.join(self.base_dir, "_index.json")
 
-    # ── 索引（快速列出所有会话） ──────────────
 
     def _load_index(self) -> dict:
         path = self._index_path()
@@ -48,7 +43,6 @@ class SessionStore:
     def _update_index(self, session_id: str, title: str, msg_count: int):
         index = self._load_index()
         now = datetime.now().isoformat()
-        # 去重更新
         for s in index["sessions"]:
             if s["id"] == session_id:
                 s["title"] = title or s["title"]
@@ -56,7 +50,6 @@ class SessionStore:
                 s["msg_count"] = msg_count
                 self._save_index(index)
                 return
-        # 新增
         index["sessions"].insert(0, {
             "id": session_id,
             "title": title or "新对话",
@@ -66,10 +59,9 @@ class SessionStore:
         })
         self._save_index(index)
 
-    # ── CRUD ──────────────────────────────────
 
     def create_session(self) -> str:
-        """创建一个新的空会话，返回 session_id"""
+        """新建空会话。"""
         session_id = uuid.uuid4().hex[:16]
         data = {
             "session_id": session_id,
@@ -84,7 +76,7 @@ class SessionStore:
         return session_id
 
     def load_session(self, session_id: str) -> Optional[dict]:
-        """加载一个会话的全部数据"""
+        """读取会话数据。"""
         path = self._session_path(session_id)
         if not os.path.exists(path):
             return None
@@ -96,7 +88,7 @@ class SessionStore:
 
     def append_message(self, session_id: str, role: str, content: str,
                        intent: Optional[str] = None):
-        """追加一条消息到会话"""
+        """追加一条消息。"""
         session = self.load_session(session_id)
         if session is None:
             session = {
@@ -117,7 +109,7 @@ class SessionStore:
         session["messages"].append(msg)
         session["updated_at"] = datetime.now().isoformat()
 
-        # 第一条用户消息作为标题
+        # 以首条用户消息为标题
         if len(session["messages"]) == 1 and role == "user":
             session["title"] = content[:30]
 
@@ -131,7 +123,7 @@ class SessionStore:
         )
 
     def list_sessions(self, limit: int = 50) -> List[dict]:
-        """列出最近的会话摘要（按更新时间倒序）"""
+        """会话摘要列表（按更新时间倒序）。"""
         index = self._load_index()
         sessions = sorted(
             index["sessions"],
@@ -141,11 +133,10 @@ class SessionStore:
         return sessions[:limit]
 
     def delete_session(self, session_id: str) -> bool:
-        """删除一个会话"""
+        """删除会话。"""
         path = self._session_path(session_id)
         if os.path.exists(path):
             os.remove(path)
-            # 从索引中移除
             index = self._load_index()
             index["sessions"] = [s for s in index["sessions"] if s["id"] != session_id]
             self._save_index(index)
@@ -153,7 +144,7 @@ class SessionStore:
         return False
 
     def clear_all(self):
-        """清空所有会话（保留目录）"""
+        """清空所有会话。"""
         for fname in os.listdir(self.base_dir):
             if fname.endswith(".json"):
                 os.remove(os.path.join(self.base_dir, fname))

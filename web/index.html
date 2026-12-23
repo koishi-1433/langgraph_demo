@@ -424,11 +424,9 @@
         const statusDot = document.getElementById('statusDot');
         const statusText = document.getElementById('statusText');
 
-        // 自动检测 API 基础路径
+        // API 基础路径
         const API_BASE = (function() {
-            const scripts = document.getElementsByTagName('script');
-            // 如果是通过 /ui/ 访问的，API 在 / 下
-            // 如果是直接打开 index.html，默认为 localhost:8000
+            // /ui 下访问时走同源；直接打开文件时指向本地服务
             const path = window.location.pathname;
             if (path.startsWith('/ui/') || path === '/ui' || path === '/ui/index.html') {
                 return ''; // 同源代理
@@ -445,35 +443,31 @@
             setTimeout(autoGetGPS, 500);
         });
 
-        // 打开网页自动获取 GPS 定位（无需手动点击按钮）
+        // 页面加载后自动定位
         function autoGetGPS() {
             if (!navigator.geolocation) return;
-            if (window._cachedGPS) return; // 已有缓存不再重复获取
+            if (window._cachedGPS) return;
             navigator.geolocation.getCurrentPosition(
                 async (position) => {
-                    // 1. 缓存经纬度
                     window._cachedGPS = {
                         lat: position.coords.latitude,
                         lng: position.coords.longitude
                     };
                     
                     try {
-                        // 2. 调用逆地理编码接口，获取完整地址
                         const locResp = await fetch(`${API_BASE}/location?lat=${window._cachedGPS.lat}&lng=${window._cachedGPS.lng}`);
                         const locData = await locResp.json();
                         
                         if (locData.status === 'success') {
-                            // 3. 缓存完整地址（按需扩展字段）
                             window._cachedAddress = {
-                                province: locData.province || '', // 省
-                                city: locData.city || '',         // 市（核心字段）
-                                district: locData.district || '', // 区/县
-                                street: locData.street || '',     // 街道
-                                fullAddress: locData.full_address || '' // 完整地址
+                                province: locData.province || '',
+                                city: locData.city || '',
+                                district: locData.district || '',
+                                street: locData.street || '',
+                                fullAddress: locData.full_address || ''
                             };
                             console.log(`📍 已自动获取位置:`, window._cachedAddress);
                             
-                            // 更新定位按钮状态
                             const gpsBtn = document.getElementById('gpsBtn');
                             if (gpsBtn) {
                                 gpsBtn.innerHTML = `<span>📍</span> ${window._cachedAddress.city || '已定位'}`;
@@ -492,7 +486,7 @@
             );
         }
         
-        // 手动点击定位按钮的实现（补充完整逻辑）
+        // 手动点击定位
         function getGPSLocation() {
             if (!navigator.geolocation) {
                 showError('您的浏览器不支持GPS定位');
@@ -505,19 +499,16 @@
         
             navigator.geolocation.getCurrentPosition(
                 async (position) => {
-                    // 1. 缓存经纬度
                     window._cachedGPS = {
                         lat: position.coords.latitude,
                         lng: position.coords.longitude
                     };
         
                     try {
-                        // 2. 调用逆地理编码接口，获取完整地址
                         const locResp = await fetch(`${API_BASE}/location?lat=${window._cachedGPS.lat}&lng=${window._cachedGPS.lng}`);
                         const locData = await locResp.json();
                         
                         if (locData.status === 'success') {
-                            // 3. 缓存完整地址
                             window._cachedAddress = {
                                 province: locData.province || '',
                                 city: locData.city || '',
@@ -640,7 +631,7 @@
 
             isLoading = true;
 
-            // 创建一个 AI 消息容器，里面先显示加载动画
+            // 助手消息占位与加载动画
             const assistantDiv = document.createElement('div');
             assistantDiv.className = 'message-item assistant';
             const time = getCurrentTime();
@@ -666,13 +657,10 @@
             const contentDiv = assistantDiv.querySelector('#streamContent');
             const intentDiv = assistantDiv.querySelector('#streamIntent');
 
-            // 构造请求体：包含消息和缓存的GPS坐标
-              const body = {
+            const body = {
                      message: message,
-                     // 经纬度（原有）
                      gps_lat: window._cachedGPS?.lat,
                      gps_lng: window._cachedGPS?.lng,
-                     // 新增：完整地址信息
                      address: {
                          province: window._cachedAddress?.province || '',
                          city: window._cachedAddress?.city || '', // 后端核心使用的「市」字段
@@ -743,13 +731,11 @@
                                 }
                                 currentEventType = '';
                             } catch (e) {
-                                // 忽略解析错误
                             }
                         }
                     }
                 }
 
-                // 确保加载动画被隐藏
                 if (!hasContent) {
                     loadingDots.style.display = 'none';
                     contentDiv.style.display = '';
@@ -845,9 +831,7 @@
             if (e.target.classList.contains('modal')) e.target.classList.remove('show');
         };
 
-        // ════════════════════════════════════
-        // 对话历史记忆功能
-        // ════════════════════════════════════
+        // 对话历史
 
         async function loadHistory() {
             try {
@@ -963,8 +947,6 @@
             return div.innerHTML;
         }
 
-        // ===== GPS 定位功能 =====
-        // 获取当前位置（浏览器 Geolocation API）
         function getGPSLocation() {
             const gpsBtn = document.getElementById('gpsBtn');
             gpsBtn.disabled = true;
@@ -983,10 +965,8 @@
                     const lng = position.coords.longitude;
                     const accuracy = position.coords.accuracy;
 
-                    // 缓存GPS坐标到全局变量，供 sendMessage() 自动携带
                     window._cachedGPS = { lat, lng };
 
-                    // 发送到后端逆地理编码获取城市名
                     try {
                         const resp = await fetch(`${API_BASE}/location?lat=${lat}&lng=${lng}`);
                         const data = await resp.json();
@@ -996,14 +976,11 @@
                             messageInput.focus();
                             messageInput.setSelectionRange(msg.length, msg.length);
                             
-                            // ✅ 只在控制台输出，不显示到对话框
                             console.log("📍 GPS 定位成功：", data.city);
                         } else {
-                            // ✅ 控制台输出，不弹消息
                             console.log("📍 GPS 坐标：", lat, lng);
                         }
                     } catch (e) {
-                        // ✅ 错误也只在控制台显示
                         console.log("📍 GPS 定位异常", e);
                     }
 

@@ -1,7 +1,4 @@
-"""
-mcp_server/tools/validate_content.py
-旅游攻略内容质量校验工具（基于 travel://standards）。
-"""
+"""旅游攻略内容质量校验（标准见 travel://standards）。"""
 import re
 from typing import Any
 
@@ -13,13 +10,13 @@ logger = get_logger(__name__)
 
 @mcp.tool()
 def validate_travel_content(content: str) -> dict[str, Any]:
-    """验证旅游攻略内容质量 - 基于 travel://standards
+    """校验攻略内容质量并打分。
 
     Args:
-        content: 生成的攻略内容
+        content: 待校验的攻略正文
 
     Returns:
-        验证结果，包含评分、问题列表、改进建议
+        评分、是否通过、逐项校验明细与改进建议
     """
     try:
         logger.info(f"[MCP工具] 验证攻略内容，长度: {len(content)}")
@@ -43,8 +40,7 @@ def validate_travel_content(content: str) -> dict[str, Any]:
             if not passed:
                 score -= 10
 
-        # P1-9：删除恒真的 no_fake_info（"禁止编造" not in content 几乎总为真），
-        # 改为可验证的「伪造/占位痕迹检测」并加硬门槛，杜绝 90 字短文拿 95 分。
+        # 占位 / 伪造痕迹检测
         placeholder_markers = (
             "Check 12306", "信息待补充", "4-6 hours", "300-600 CNY",
             "08:00 → 14:00", "车次: 暂无", "时间: --:-- → --:--",
@@ -69,11 +65,10 @@ def validate_travel_content(content: str) -> dict[str, Any]:
                 score -= 5
 
         score = max(0, score)
-        # 长度与章节是硬门槛：短文即使凑齐关键词也不得判为通过
+        # 硬门槛：长度、章节数与占位检测
         hard_gates = {
             "length_ok": len(content) > 800,
             "has_sections": section_count >= 5,
-            # 检出伪造/占位痕迹时一票否决，不允许靠凑关键词通过
             "no_placeholder": not any(m in content for m in placeholder_markers),
         }
         passed = score >= 70 and all(hard_gates.values())

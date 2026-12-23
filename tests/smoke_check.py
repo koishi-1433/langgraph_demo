@@ -1,9 +1,6 @@
-"""
-tests/smoke_check.py
-联网冒烟测试（人工运行）：经 MCPAdapter 调用真实工具，覆盖高德路线、12306、定位与搜索。
+"""联网冒烟测试：覆盖逆地理编码、路线规划（驾车 / 公交 / 火车）、参数校验与搜索。
 
-用法（项目根目录）：
-    python tests/smoke_check.py
+用法（项目根目录）：python tests/smoke_check.py
 """
 import asyncio
 import json

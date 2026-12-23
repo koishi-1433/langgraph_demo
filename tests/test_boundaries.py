@@ -1,7 +1,4 @@
-"""
-tests/test_boundaries.py
-静态检查分层边界与路径锚定，防止 Agent 与 MCP 服务端再次耦合。
-"""
+"""分层边界与路径锚定的静态检查。"""
 import re
 from pathlib import Path
 

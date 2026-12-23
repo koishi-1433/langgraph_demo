@@ -1,7 +1,4 @@
-"""
-RouteAgent - 通过统一 MCPAdapter 调用路线规划工具
-只负责路线规划，所有高德调用都走同一个 MCP 连接（不再自建 SSE 会话）
-"""
+"""路线规划智能体：经 MCPAdapter 调用 route_planning。"""
 import json
 from typing import Dict, Any
 from pydantic import BaseModel
@@ -19,10 +16,7 @@ class RouteAgentResponse(BaseModel):
 
 
 class RouteAgent:
-    """
-    路线规划智能体 - 100% 经统一 MCPAdapter 调用
-    不直接调用任何高德 API，也不自建 SSE 会话；连接生命周期由 MCPAdapter 管理（P0-3/P0-4）。
-    """
+    """路线规划智能体，所有高德能力均经 MCP 调用。"""
 
     def __init__(self, mcp_adapter=None):
         if mcp_adapter is None:
@@ -32,13 +26,12 @@ class RouteAgent:
         logger.info("✅ 初始化 RouteAgent（统一 MCPAdapter 模式）")
 
     async def _call_mcp_tool(self, tool_name: str, arguments: dict) -> dict:
-        """统一调用 MCP 工具（经 MCPAdapter，复用同一连接与传输模式）"""
+        """调用 MCP 工具并返回解析后的 JSON。"""
         try:
             logger.info(f"📡 MCP 调用: {tool_name}({arguments})")
 
             result = await self.mcp_adapter.call_tool(tool_name, arguments)
 
-            # 解析返回内容
             if getattr(result, 'content', None):
                 text_content = result.content[0].text
                 try:
@@ -61,10 +54,7 @@ class RouteAgent:
         lng: float = None,
         full_address: dict = None
     ) -> RouteAgentResponse:
-        """
-        规划路线 - 通过 MCP 调用 route_planning 工具
-        mode: auto/driving/transit/train，auto 由 MCP Server 智能选择
-        """
+        """规划路线；mode 为 auto / driving / transit / train。"""
         def clean_loc(s: str) -> str:
             if not s:
                 return ""
@@ -79,23 +69,22 @@ class RouteAgent:
 
         logger.info(f"RouteAgent 输入: start={start or '当前定位'}, end={end}, mode={mode}")
 
-        # 处理 GPS 坐标 → 传给 MCP 作为 origin
+        # GPS 坐标作为 origin
         origin = start
         if not origin and lat and lng:
-            origin = f"{lng},{lat}"  # 高德格式: lng,lat
+            origin = f"{lng},{lat}"
             logger.info(f"📍 使用 GPS 坐标作为起点: {origin}")
 
         if not origin:
             origin = "当前定位"
 
         try:
-            # ✅ 核心：通过 MCP 调用 route_planning 工具
             mcp_result = await self._call_mcp_tool(
                 "route_planning",
                 {
                     "origin": origin,
                     "destination": end,
-                    "mode": mode  # auto/driving/transit/train
+                    "mode": mode
                 }
             )
 
@@ -103,11 +92,10 @@ class RouteAgent:
                 route_info = mcp_result.get("route_info", {})
                 route_dict = route_info if isinstance(route_info, dict) else route_info.__dict__ if hasattr(route_info, '__dict__') else {}
 
-                # 获取实际使用的交通模式（auto 时 Server 会返回 actual_mode）
+                # auto 时以服务端返回的 actual_mode 为准
                 actual_mode = mcp_result.get("actual_mode", route_dict.get("transport_mode", mode))
                 logger.info(f"✅ MCP 返回实际模式: {actual_mode}")
 
-                # 组装时序分段
                 segments = self._build_segments(route_dict, origin, end, actual_mode)
 
                 now = datetime.now()
@@ -151,14 +139,13 @@ class RouteAgent:
             )
 
     def _build_segments(self, route_dict: dict, origin: str, destination: str, actual_mode: str = "") -> list:
-        """将路线结果组装为时序分段"""
+        """把路线结果组装为时序分段文本。"""
         segments = []
         mode = actual_mode or route_dict.get("transport_mode", "")
         details = route_dict.get("route_details", [])
         train_info = route_dict.get("train_info")
 
         if mode == "Train Travel" or train_info:
-            # 火车模式三段式
             station_from = train_info.get("departure_station", "出发站") if train_info else "出发站"
             station_to = train_info.get("arrival_station", "到达站") if train_info else "到达站"
 
@@ -180,7 +167,7 @@ class RouteAgent:
                     f"二等座余票: {train_info.get('second_class', '--')}"
                 )
             else:
-                # 无实时车次时不编造，明确告知用户（P1-11）
+                # 无实时车次时如实说明
                 train_detail = (
                     "车次 / 发车时间 / 票价：暂不可用（12306 实时查询失败）\n"
                     "请在铁路 12306 官方查询；本段时长为按距离估算，非实时数据"
@@ -204,7 +191,6 @@ class RouteAgent:
                 "detail": f"从 {station_to} 前往 {destination}（推荐地铁/打车）"
             })
         else:
-            # 驾车/公交模式 - 单段
             segments.append({
                 "step": 1,
                 "icon": "🚗" if mode == "Driving" else "🚌",
@@ -217,7 +203,7 @@ class RouteAgent:
         return segments
 
     async def get_train_schedule(self, from_station: str, to_station: str, date: str = None) -> RouteAgentResponse:
-        """查询火车班次 - 通过 MCP 调用"""
+        """查询火车班次。"""
         logger.info(f"火车班次查询: {from_station} -> {to_station}")
         try:
             mcp_result = await self._call_mcp_tool(
@@ -251,10 +237,5 @@ class RouteAgent:
             )
 
     async def close(self):
-        """
-        兼容旧调用点（graph.py / TravelAgent）保留空实现。
-
-        连接由 MCPAdapter 的 async with 统一建立与释放，Agent 不再手动
-        __aenter__/__aexit__ SSE 会话，避免 anyio cancel scope 跨 task 异常（P0-3）。
-        """
+        """连接由 MCPAdapter 的 async with 管理，此处为空实现。"""
         return None

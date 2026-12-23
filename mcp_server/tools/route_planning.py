@@ -1,7 +1,4 @@
-"""
-mcp_server/tools/route_planning.py
-路线规划 MCP 工具：参数校验、调用 RoutePlanner 服务并封装数据质量元信息。
-"""
+"""路线规划工具：参数校验、调用 RoutePlanner 并封装数据质量元信息。"""
 import asyncio
 import math
 from datetime import datetime
@@ -15,7 +12,7 @@ logger = get_logger(__name__)
 
 
 def _calculate_straight_distance(start_loc: str, end_loc: str) -> float:
-    """计算两地直线距离（公里）"""
+    """两点（"lng,lat"）间的球面直线距离（公里）。"""
     try:
         start_lng, start_lat = map(float, start_loc.split(','))
         end_lng, end_lat = map(float, end_loc.split(','))
@@ -34,16 +31,15 @@ def _calculate_straight_distance(start_loc: str, end_loc: str) -> float:
 
 @mcp.tool()
 def route_planning(origin: str, destination: str, mode: str = "auto") -> dict[str, Any]:
-    """✅【增强版】路线规划工具 - 支持驾车/公交/火车多模式，auto 智能选择
+    """路线规划：支持驾车 / 公交 / 火车，auto 按距离（>120km）自动选火车。
 
     Args:
         origin: 起点（城市名、地址或 "当前定位"）
         destination: 终点（城市名或地址）
-        mode: 交通方式 auto / driving / transit / train
-              auto: 根据距离智能选择（>120km 自动选火车）
+        mode: auto / driving / transit / train
 
     Returns:
-        路线信息，包含距离、时长、费用、火车班次等
+        距离、时长、费用与火车班次等路线信息
     """
     try:
         requested_mode = (mode or "auto").strip().lower()
@@ -89,13 +85,12 @@ def route_planning(origin: str, destination: str, mode: str = "auto") -> dict[st
         from mcp_server.services.route_planner import RoutePlanner, RoutePlanningResult
 
         actual_mode = requested_mode
-        # 持有 planner，便于在 asyncio.run 的同一事件循环内 finally 关闭所有 HTTP 会话
+        # 保留 planner，以便在事件循环关闭前释放其 HTTP 会话
         planner_holder = {}
 
         async def _do_plan():
             nonlocal actual_mode
 
-            # ✅ 使用 RoutePlanner（包含 train_client 和 enable_train_info）
             planner = RoutePlanner(amap_key=amap_key, enable_train_info=True, enable_static_map=True)
             planner_holder["planner"] = planner
 
@@ -111,7 +106,7 @@ def route_planning(origin: str, destination: str, mode: str = "auto") -> dict[st
             hint_city = None
 
             if origin_is_current:
-                # ✅ 先处理「当前定位」，绝不能把「当前定位」这四个字丢给地理编码
+                # 「当前定位」走 IP 定位，不交给地理编码
                 ip_info = await planner.amap.locate_by_ip()
                 if ip_info.get("status") != "success":
                     return _fail(
@@ -130,12 +125,11 @@ def route_planning(origin: str, destination: str, mode: str = "auto") -> dict[st
                     return _fail(f"无法解析出发地地址: {origin}")
                 hint_city = await planner._city_hint_from_loc(start_loc)
 
-            # ✅ 用起点城市约束有歧义的目的地（如 杭州→西湖 / 上海→人民广场）
+            # 用起点城市消解目的地歧义（如 杭州→西湖）
             end_loc = await planner.amap.resolve_location(destination, city_hint=hint_city)
             if not end_loc:
                 return _fail(f"无法解析目的地地址: {destination}")
 
-            # ✅ 检查 Py12306Client 状态（通过 RoutePlanner）
             logger.info(f"[MCP工具] Py12306Client 启用: {planner.enable_train_info}")
             logger.info(f"[MCP工具] Py12306Client 实例: {planner.train_client is not None}")
             if not planner.train_client and planner.enable_train_info:
@@ -147,7 +141,7 @@ def route_planning(origin: str, destination: str, mode: str = "auto") -> dict[st
                     logger.warning(f"[MCP工具] Py12306Client 动态初始化失败: {e}")
                     planner.enable_train_info = False
 
-            # ✅ auto 模式根据距离智能选择交通方式
+            # auto：按直线距离选择交通方式
             if requested_mode == "auto":
                 distance = _calculate_straight_distance(start_loc, end_loc)
                 if distance > 120.0:
@@ -177,14 +171,14 @@ def route_planning(origin: str, destination: str, mode: str = "auto") -> dict[st
             try:
                 return await _do_plan()
             finally:
-                # P1-12：aiohttp 会话必须在其所属事件循环关闭前释放
+                # 会话须在事件循环关闭前释放
                 planner = planner_holder.get("planner")
                 if planner:
                     await planner.close()
 
         route_result = asyncio.run(_runner())
 
-        # P1-11：把数据质量暴露给调用方，估算结果绝不伪装成成功
+        # 把数据质量暴露给调用方，估算结果不标记为 real
         quality = "failed" if route_result.error else getattr(route_result, "data_quality", "real")
         warnings = list(getattr(route_result, "warnings", []))
         if quality == "partial":

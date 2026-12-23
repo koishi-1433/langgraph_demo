@@ -1,7 +1,4 @@
-"""
-mcp_server/resources.py
-MCP Resources：旅游信息质量标准。
-"""
+"""MCP Resources：旅游信息质量标准。"""
 from mcp_server.instance import mcp
 
 

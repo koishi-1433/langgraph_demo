@@ -1,8 +1,4 @@
-"""
-main.py
-兼容入口：保留原有的 `python main.py` 启动方式。
-实际实现在 app/cli.py。
-"""
+"""命令行入口（python main.py）。"""
 import asyncio
 
 from app.cli import main

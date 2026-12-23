@@ -1,7 +1,4 @@
-"""
-mcp_server/tools/web_search.py
-旅游信息深度搜索工具：并行查询 Tavily 并归一化为结构化结果。
-"""
+"""旅游信息深度搜索：并行查询 Tavily 并归一化为结构化结果。"""
 import json
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
@@ -22,7 +19,7 @@ tavily_client = TavilySearch(
 
 
 def _coerce_text(value) -> str:
-    """把 None / list / dict / str 统一成可读文本，避免把字面 "None" 写进结果"""
+    """把 None / list / dict / str 归一为可读文本。"""
     if value is None:
         return ""
     if isinstance(value, str):
@@ -38,7 +35,7 @@ def _coerce_text(value) -> str:
 
 
 def _normalize_tavily_response(response) -> tuple:
-    """兼容 Tavily 返回 dict / list 两种形态，返回 (answer, sources)"""
+    """兼容 Tavily 返回 dict / list 两种形态，返回 (answer, sources)。"""
     if isinstance(response, (list, tuple)):
         answers, items = [], []
         for part in response:
@@ -68,13 +65,13 @@ def _normalize_tavily_response(response) -> tuple:
 
 @mcp.tool()
 def web_search(destination: str) -> dict[str, Any]:
-    """旅游信息深度搜索工具 - 获取目的地完整信息
+    """按景点、美食、住宿、气候、贴士、行程等维度并行搜索目的地。
 
     Args:
-        destination: 目的地名称（如"西安"、"成都"）
+        destination: 目的地名称，如 "西安"、"成都"
 
     Returns:
-        结构化搜索结果，包含景点、美食、住宿、气候、贴士等多维度信息
+        包含 raw_text 与 structured_data 的搜索结果
     """
     try:
         logger.info(f"[MCP工具] 深度搜索: {destination}")
@@ -130,7 +127,7 @@ def web_search(destination: str) -> dict[str, Any]:
                 combined_text += f"- [{source['title']}]({source['url']}): {source['content'][:200]}..."
             combined_text += ""
 
-        # P1-10：全部查询失败时返回明确错误态，不返回空壳假装成功
+        # 全部查询失败：返回明确错误而非空结果
         if not all_results:
             logger.error("[MCP工具] 所有 Tavily 查询均失败，未获取到任何可核查数据")
             return {

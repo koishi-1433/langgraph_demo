@@ -1,18 +1,11 @@
-"""
-12306 火车票查询客户端（基于 12306 技能）
-==========================================
+"""12306 余票查询适配器。
 
-车次 / 余票的获取逻辑统一交给随仓库内置的 12306 技能脚本：
-    mcp_server/providers/train12306/skill/scripts/query.py --json
+车次与余票数据由 skill/scripts/query.py 以子进程方式获取：
+1. 异步调用脚本（带超时与重试），避免脚本内的 sys.exit 影响主进程；
+2. 把退出码与 stderr 归一化为 {"error": ...}；
+3. 将脚本输出适配为 train_number / departure_time / seats 等车次结构。
 
-本模块只做三件事：
-1. 异步子进程调用技能脚本（带超时 / 重试），避免技能内部的 sys.exit 影响主进程；
-2. 把退出码、标准错误归一化为项目既有的 {"error": ...} 结构；
-3. 将技能输出的字段适配成项目沿用的车次结构
-   （train_number / departure_station / departure_time / seats ...）。
-
-说明：12306 余票接口本身不返回票价，因此这里不提供票价字段；
-      route_planner 会按距离估算票价并明确标注为非实时。
+12306 余票接口不返回票价，票价由 route_planner 按距离估算并标注为非实时。
 """
 
 from __future__ import annotations
@@ -29,12 +22,12 @@ from mcp_server.providers.amap.validators import InputValidator
 
 logger = logging.getLogger(__name__)
 
-# 内置 12306 技能（原样拷贝自 WorkBuddy 技能 12306 v1.0.3）
+# 内置 12306 技能目录
 _SKILL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skill")
 QUERY_SCRIPT = os.path.join(_SKILL_DIR, "scripts", "query.py")
 STATIONS_FILE = os.path.join(_SKILL_DIR, "data", "stations.json")
 
-# 项目旧字段 -> 技能输出字段（按优先级取第一个有值的）
+# 车次坐席字段 -> 技能输出字段（按优先级取第一个有值项）
 _SEAT_FIELD_MAP = {
     "business_seat": ("swz", "tz"),   # 商务座 / 特等座
     "first_class": ("zy",),           # 一等座
@@ -47,7 +40,7 @@ _SEAT_FIELD_MAP = {
 
 
 def _seat_value(raw: Optional[str]) -> str:
-    """技能里空值 / '--' 表示该席别无此座别，统一成旧版的「无」。"""
+    """空值或 "--" 表示无此席别，统一为「无」。"""
     if raw in (None, "", "--"):
         return "无"
     return str(raw)
@@ -72,32 +65,25 @@ def _translate_error(stderr: str, stdout: str, returncode: int) -> str:
 
 
 class Py12306Client:
-    """
-    12306 火车票查询客户端（技能脚本适配器）
-
-    保留原有异步接口（query_train_schedule / get_station_list / close 等），
-    内部改为调用同目录 skill/ 下的 12306 技能脚本。
-    """
+    """12306 查询客户端，对外提供 query_train_schedule / get_station_list / close 等接口。"""
 
     def __init__(self, cache_enabled: bool = True, timeout: int = 15):
-        """
-        初始化客户端
+        """初始化客户端。
 
         Args:
-            cache_enabled: 保留参数（车站缓存由技能脚本自动维护）
-            timeout: 单次查询超时（秒）；技能内部单次 HTTP 请求上限 30s，
-                     实际等待会取 max(timeout, 35) 以免过早中断。
+            cache_enabled: 是否启用缓存（车站数据由技能脚本维护）
+            timeout: 单次查询超时（秒），实际等待取 max(timeout, 35)
         """
         self.cache_enabled = cache_enabled
         self.timeout = timeout
-        # 兼容旧调用方（曾用于 aiohttp 会话的手动管理），本实现不持有长连接
+        # 本实现不持有长连接
         self.session = None
         self._station_codes: Optional[Dict[str, str]] = None
 
         if not os.path.exists(QUERY_SCRIPT):
             logger.error(f"❌ 12306 技能脚本缺失: {QUERY_SCRIPT}")
 
-    # ---------- 生命周期（兼容旧接口，均为空操作） ----------
+    # ---------- 生命周期 ----------
 
     async def __aenter__(self):
         return self
@@ -106,11 +92,11 @@ class Py12306Client:
         await self.close()
 
     async def _init_session(self):
-        """旧接口：aiohttp 会话已移除，保留空实现。"""
+        """无需显式初始化会话。"""
         return None
 
     async def close(self):
-        """旧接口：不再持有 HTTP 会话，保留空实现。"""
+        """释放资源（本实现不持有连接，为空操作）。"""
         self.session = None
 
     # ---------- 子进程调用技能 ----------
@@ -135,8 +121,7 @@ class Py12306Client:
                 env=env,
             )
         except NotImplementedError:
-            # 某些 Windows 事件循环（如 SelectorEventLoop）不支持子进程，
-            # 回退到线程中同步执行。
+            # 部分 Windows 事件循环不支持子进程，回退为线程调用
             logger.debug("当前事件循环不支持子进程，回退为线程调用")
             return await asyncio.to_thread(self._run_skill_sync, cmd, wait_seconds)
 
@@ -194,11 +179,11 @@ class Py12306Client:
                 "can_buy": raw.get("canBuy") == "Y",
                 "seats": seats,
                 "seat_types": list(seats.keys()),
-                # 旧 Agent / 工作流读取的顶层快捷字段：值为二等座余票（"有"/数字/"无"）
+                # 顶层快捷字段：二等座余票
                 "second_class": seats["second_class"],
             }
             return train
-        except Exception as e:  # pragma: no cover - 防御性解析
+        except Exception as e:  # pragma: no cover
             logger.warning(f"解析车次失败: {e}")
             return None
 
@@ -206,19 +191,17 @@ class Py12306Client:
 
     async def query_train_schedule(self, date: str, from_station: str, to_station: str,
                                    include_price: bool = True, max_retries: int = 2) -> Dict:
-        """
-        查询火车时刻表 / 余票
+        """查询指定日期的火车时刻表与余票。
 
         Args:
-            date: 出发日期 (YYYY-MM-DD)
-            from_station: 出发站（支持城市名 / 站名 / 拼音）
+            date: 出发日期（YYYY-MM-DD）
+            from_station: 出发站（城市名 / 站名 / 拼音）
             to_station: 到达站
-            include_price: 保留参数（12306 余票接口不返回票价）
+            include_price: 无实际作用（12306 余票接口不返回票价）
             max_retries: 最大尝试次数
 
         Returns:
-            {"success": True, "date", "from_station", "to_station", "total_trains", "trains"}
-            或 {"error": "..."}
+            成功时含 total_trains 与 trains，失败时返回 {"error": ...}
         """
         if not InputValidator.validate_date(date):
             return {"error": f"日期格式错误: {date}"}
@@ -244,7 +227,7 @@ class Py12306Client:
 
             if returncode != 0:
                 last_error = _translate_error(stderr, stdout, returncode)
-                # 车站不存在 / 参数错误属于确定性失败，重试无意义
+                # 车站不存在 / 参数错误不重试
                 if last_error.startswith(("找不到车站", "查询参数错误")):
                     logger.warning(f"⚠️ 12306 技能返回错误: {last_error}")
                     return {"error": last_error}
@@ -304,7 +287,7 @@ class Py12306Client:
         return result
 
     def _get_station_code(self, station_name: str) -> Optional[str]:
-        """兼容旧接口：站名 → 电报码（查询时实际由技能脚本负责解析）。"""
+        """站名 → 电报码（查询时站点解析由技能脚本完成）。"""
         codes = self._load_station_lookup()
         if not station_name:
             return None
@@ -323,7 +306,7 @@ class Py12306Client:
         """获取所有车站（站名 → 电报码）。"""
         return self._load_station_lookup().copy()
 
-    # ---------- 同步包装（兼容旧接口） ----------
+    # ---------- 同步包装 ----------
 
     def query_train_schedule_sync(self, date: str, from_station: str, to_station: str,
                                   include_price: bool = True) -> Dict:
@@ -345,7 +328,7 @@ class Py12306Client:
 
 
 async def main():
-    """测试函数"""
+    """命令行自测：查询次日 北京 → 上海。"""
     from datetime import datetime, timedelta
 
     date = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")

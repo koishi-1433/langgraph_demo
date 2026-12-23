@@ -1,8 +1,4 @@
-"""
-workflow - 多智能体（统一 MCPAdapter 版）
-Search / Route / Travel 均经同一个 MCPAdapter 调用 MCP 工具，
-连接由 workflow 生命周期管理；Agent 不直接访问任何第三方 API。
-"""
+"""LangGraph 工作流：意图识别 → chat / search / route / travel。"""
 import re
 import asyncio
 import json
@@ -24,10 +20,7 @@ from app.workflow.state import WorkflowState
 logger = get_logger(__name__)
 
 
-# ==================== 地名合法性校验（P1-13）====================
-# 旧实现用 ["店","铺","园","苑","广场","中式"] 等单字做「包含即清空」，
-# 会把「颐和园」「人民广场」「驻马店」等真实地名误杀。这里改为只排除
-# 「查询语句」与「明确的商业 POI 后缀」，其余一律放行交给地理编码判断。
+# 地名合法性校验：只排除查询词与商业 POI 后缀，其余交给地理编码判断
 _QUERY_WORDS = (
     "好玩", "景点", "美食", "推荐", "攻略", "怎么", "多少", "天气",
     "多少钱", "几天", "安排", "路线", "哪里", "哪些", "附近",
@@ -39,10 +32,7 @@ _POI_SUFFIXES = (
 
 
 def _looks_like_place(name: str) -> bool:
-    """判断抽取结果是否像一个可用于地理编码的地名。
-
-    原则：宁可放行让地理编码去判断，也不要因为一个汉字误杀真实地名。
-    """
+    """判断抽取结果是否像可用于地理编码的地名。"""
     if not name:
         return False
     text = name.strip()
@@ -56,16 +46,11 @@ def _looks_like_place(name: str) -> bool:
 
 
 class TravelPlanWorkflow:
-    """
-    旅游规划工作流 v3.1
-    - Search: 通过统一 MCPAdapter 调用 web_search 工具
-    - Route:  通过统一 MCPAdapter 调用 route_planning 工具
-    - Travel: 协调 Search + Route，整合输出
-    """
+    """旅游规划工作流。"""
 
     def __init__(self):
         logger.info("=" * 60)
-        logger.info(" 初始化旅游规划工作流 v3.1")
+        logger.info(" 初始化旅游规划工作流")
         logger.info("   所有工具统一经 MCPAdapter 调用")
         logger.info("=" * 60)
 
@@ -84,12 +69,9 @@ class TravelPlanWorkflow:
             self.mcp_tools = await self.mcp_adapter.get_langgraph_tools()
             logger.info(f"已获取{len(self.mcp_tools)}个MCP工具")
 
-            # ✅ 修复：新版 Search 不需要 mcp_tools/mcp_adapter
             self.intent_recognition = IntentRecognition()
             self.search_agent = Search(mcp_adapter=self.mcp_adapter)
 
-            # 统一注入同一个 MCPAdapter：Agent 不再各自持有服务端 URL，
-            # 消除「主入口同进程 / Agent 走 SSE」的传输模式分裂（P0-4）。
             self.route_agent = RouteAgent(mcp_adapter=self.mcp_adapter)
             self.travel_agent = TravelAgent(mcp_adapter=self.mcp_adapter)
 
@@ -104,7 +86,7 @@ class TravelPlanWorkflow:
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         try:
             logger.info("正在关闭工作流环境...")
-            # Agent 已无自建连接（close 为兼容空实现），连接由下方 exit_stack 统一释放
+            # 关闭各 Agent 后统一释放连接
             if hasattr(self, 'route_agent'):
                 await self.route_agent.close()
             if hasattr(self, 'travel_agent'):
@@ -208,16 +190,15 @@ class TravelPlanWorkflow:
         state["execution_path"].append("search")
         return state
 
-    # ✅自动解析路线，没有起点 → 调用GPS
+    # 解析起终点；缺起点时用 GPS 反查
     async def _parse_route_info(self, user_input: str, gps_coords: str = None):
         origin = ""
         destination = ""
-        mode = "auto"  # 改为 auto，让 MCP Server 自动判断最佳方式
+        mode = "auto"
 
-        # 强制规则：只认城市，绝对禁止解析商店、小区
+        # 只接受城市 / 地名，不接受商店、小区
         user_input = user_input.replace("的路线", "").replace("怎么走", "").strip()
 
-        # 清洗开头的方向词
         for prefix in ["从", "到", "去", "往"]:
             if user_input.startswith(prefix):
                 user_input = user_input[len(prefix):].strip()
@@ -229,8 +210,7 @@ class TravelPlanWorkflow:
         else:
             destination = user_input.strip()
 
-        # 地名合法性校验（P1-13）：不再用单字黑名单误杀真实地名。
-        # 只排除查询语句与明确的商业 POI；不合法时置空，由上层明确追问用户。
+        # 排除查询词与商业 POI，不合法时置空交由上层追问
         if origin and not _looks_like_place(origin):
             logger.warning(f"出发地不像有效地名，已忽略: {origin!r}")
             origin = ""
@@ -238,7 +218,7 @@ class TravelPlanWorkflow:
             logger.warning(f"目的地不像有效地名，已忽略: {destination!r}")
             destination = ""
 
-        # GPS 兜底城市（经 MCP reverse_geocode 工具，不直接访问高德）
+        # GPS 兜底：逆地理编码取城市
         if not origin and gps_coords:
             try:
                 parts = gps_coords.split(",")
@@ -255,23 +235,18 @@ class TravelPlanWorkflow:
         return origin, destination, mode
 
     def _generate_train_schemes(self, route_dict: dict) -> str:
-        """
-        从 MCP 返回的路线字典中生成火车方案文本
-        适配新版 RoutePlanner 返回格式（三段式）
-        """
+        """从路线字典生成火车方案文本。"""
         try:
-            # ✅ 优先使用 segment_2（火车段）信息
             segment_2 = route_dict.get("segment_2", {})
             train_info = route_dict.get("train_info")
 
             if not train_info and not segment_2:
                 return "高铁/火车方案：暂无实时车次信息"
 
-            # 从 train_info 或 segment_2 提取火车信息
             if train_info:
                 trains = train_info if isinstance(train_info, list) else [train_info]
             else:
-                # 无实时车次时明确标注不可用；不要把「不可用提示」当成车次编号展示（P1-11）
+                # 无实时车次时如实标注
                 trains = [{
                     "train_number": "暂不可用（请查询铁路 12306 官方）",
                     "departure_station": segment_2.get("from", "出发站"),
@@ -315,10 +290,10 @@ class TravelPlanWorkflow:
             return "高铁/火车方案：获取失败"
 
     async def _find_route_node(self, state: WorkflowState) -> WorkflowState:
-        """路线规划节点 - 通过 统一 MCPAdapter 调用"""
+        """路线规划节点。"""
         ori, dst, mode = await self._parse_route_info(state["user_input"], state.get("gps_coords"))
 
-        # 目的地缺失时明确追问用户，不要把空字符串丢给路线工具（P1-13）
+        # 缺目的地时直接追问
         if not dst:
             logger.warning("未能识别目的地，跳过路线规划并提示用户补充")
             state["final_output"] = (
@@ -329,7 +304,6 @@ class TravelPlanWorkflow:
             state["execution_path"] = (state.get("execution_path") or []) + ["route:missing_destination"]
             return state
 
-        # 从 gps_coords 拆分出 lat / lng
         lat, lng = None, None
         if state.get("gps_coords"):
             parts = state["gps_coords"].split(",")
@@ -340,7 +314,6 @@ class TravelPlanWorkflow:
                 except:
                     lat, lng = None, None
 
-        # ✅ 新版 RouteAgent 调用方式
         res = await self.route_agent.plan_route(
             start=ori,
             end=dst,
@@ -350,13 +323,11 @@ class TravelPlanWorkflow:
         )
 
         if res.success:
-            # ✅ 新版返回格式：res.content 是字典，route_result 也是字典
             res_content = res.content
             route_dict = res_content.get("route_result", {})
             segments = res_content.get("segments", [])
             actual_mode = res_content.get("actual_mode", route_dict.get("transport_mode", ""))
 
-            # 生成火车方案文本
             train_text = self._generate_train_schemes(route_dict)
 
             from datetime import datetime
@@ -364,12 +335,10 @@ class TravelPlanWorkflow:
             lines = [f"🕐 当前时间: {now.strftime('%Y-%m-%d %H:%M')}"]
             lines.append(f"🗺️ 路线规划: {ori or '当前定位'} → {dst}")
 
-            # ✅ 从字典取字段（三段式）
             total_distance = route_dict.get("total_distance")
             total_duration = route_dict.get("total_duration")
             total_cost = route_dict.get("total_cost")
 
-            # ✅ 显示三段式信息
             segment_1 = route_dict.get("segment_1", {})
             segment_2 = route_dict.get("segment_2", {})
             segment_3 = route_dict.get("segment_3", {})
@@ -397,7 +366,6 @@ class TravelPlanWorkflow:
                 lines.append(f"  距离: {segment_3.get('distance', 0):.1f}km")
                 lines.append(f"  用时: {segment_3.get('duration', 0)}分钟")
 
-            # 总统计
             lines.append(f"📊 总统计")
             if total_distance:
                 lines.append(f"  总距离: {total_distance:.1f}km")
@@ -418,7 +386,7 @@ class TravelPlanWorkflow:
         return state
 
     async def _travel_node(self, state: WorkflowState) -> WorkflowState:
-        """综合旅游规划节点"""
+        """综合规划节点。"""
         res = await self.travel_agent.comprehensive_travel(
             state["user_input"],
             gps_coords=state.get("gps_coords")
@@ -426,7 +394,7 @@ class TravelPlanWorkflow:
         if res.success:
             plan = res.content.get("travel_plan", "")
             state["final_output"] = self._clean_final_output(plan)
-            # 把 MCP 层的数据质量标注透传到工作流状态，供 /chat 响应使用（DEF-04）
+            # 透传数据质量标注
             state["data_quality"] = res.content.get("data_quality", "unknown")
             state["is_realtime"] = bool(res.content.get("is_realtime", False))
             state["warnings"] = list(res.content.get("warnings") or [])
@@ -463,20 +431,14 @@ class TravelPlanWorkflow:
     def _clean_final_output(self, raw: str) -> str:
         if not raw:
             return ""
-        # 去掉 # ### 标题
         raw = re.sub(r'#{1,6}\s*', '', raw)
-        # 去掉 **加粗**
         raw = re.sub(r'\*\*(.*?)\*\*', r'\1', raw)
-        # 去掉代码块
         raw = re.sub(r'```[\s\S]*?```', '', raw)
-        # 压缩多余空行
         raw = re.sub(r'\n{3,}', '\n\n', raw)
         return raw.strip()
 
     async def run_stream(self, user_input: str, on_message, gps_coords: str = None):
-        """
-        流式执行工作流，通过 on_message 回调推送阶段性消息
-        """
+        """流式执行，经 on_message 推送阶段消息与内容片段。"""
         logger.info("=" * 50)
         logger.info("启动流式工作流")
         logger.info(f"用户输入: {user_input}")
@@ -567,7 +529,6 @@ class TravelPlanWorkflow:
             logger.info("工作流执行完成")
             logger.info(f"执行路径: {' -> '.join(final_state['execution_path'])}")
             logger.info("=" * 50)
-            # 格式清洗
             if final_state.get("final_output"):
                 final_state["final_output"] = self._clean_final_output(final_state["final_output"])
             return final_state

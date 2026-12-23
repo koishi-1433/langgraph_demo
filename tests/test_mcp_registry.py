@@ -1,7 +1,4 @@
-"""
-tests/test_mcp_registry.py
-MCP 服务端注册契约与不依赖外网的基础工具调用测试。
-"""
+"""MCP 工具注册契约与离线可用的基础调用测试。"""
 import asyncio
 
 from app.mcp.adapter import get_mcp_adapter

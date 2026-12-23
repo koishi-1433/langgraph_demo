@@ -1,9 +1,7 @@
 # 旅游助手智能体 · LangGraph + MCP
 
-> 基于 **LangGraph** 编排、**MCP（Model Context Protocol）** 统一工具接入的多智能体旅行助手。
-> 用户输入自然语言，系统识别意图后路由到对应 Agent，经由 MCP 工具调用高德地图、12306 与 Tavily 搜索，最终生成完整的出行方案。
-
-本仓库 `mcp-v1.0` 分支为 **MCP 重构版**，并已完成 Agent 层与 MCP 服务端层的目录拆分；旧版实现保留在 `mcp-v0.1` 分支。
+> 基于 **LangGraph** 编排、**MCP（Model Context Protocol）** 统一接入工具的多智能体旅行助手。
+> 用户输入自然语言，系统识别意图后路由到对应 Agent，经 MCP 工具调用高德地图、12306 与 Tavily 搜索，生成完整的出行方案。
 
 ---
 
@@ -11,10 +9,10 @@
 
 | 意图 | 能力 | 触发示例 |
 |---|---|---|
-| 💬 `chat` | 不调工具的纯 LLM 闲聊 | “你好”“介绍一下你自己” |
-| 🗺️ `route` | 驾车 / 公交 / 火车路线规划，`auto` 模式下按距离（>120 km）自动选火车 | “北京到上海的路线” |
-| 🔍 `search` | Tavily 深度搜索景点、美食、住宿、攻略并生成攻略 | “西安有什么好玩的” |
-| 🌍 `travel` | 行程综合规划：路线 + 攻略，输出完整出行方案 | “去成都玩三天怎么安排” |
+| `chat` | 不调工具的纯 LLM 闲聊 | “你好”“介绍一下你自己” |
+| `route` | 驾车 / 公交 / 火车路线规划，`auto` 模式下按距离（>120 km）自动选火车 | “北京到上海的路线” |
+| `search` | Tavily 深度搜索景点、美食、住宿、攻略并生成攻略 | “西安有什么好玩的” |
+| `travel` | 行程综合规划：路线 + 攻略，输出完整出行方案 | “去成都玩三天怎么安排” |
 
 其他能力：
 
@@ -45,26 +43,26 @@ flowchart LR
     API --> MEM[会话记忆<br/>app/memory/ + data/memory]
 ```
 
-- **分层边界**：`app/`（Agent 应用层）只经 `app/mcp/` 的适配器调用工具，不直接访问高德 / 12306 / Tavily；`mcp_server/`（MCP 服务端层）不认识 Agent；两层共用 `config/`（配置、日志、纯格式化工具）。
-- **MCP 连接有两种模式**：`MCP_HTTP_URL` 为空（默认）时与 MCP Server **同进程直连**，无需额外启动服务；填 `http://127.0.0.1:9000/mcp` 则改为远程 **Streamable HTTP** 模式，可先启动 `start_mcp.bat`。
+- **分层边界**：`app/`（Agent 应用层）只经 `app/mcp/` 的适配器调用工具，不直接访问高德 / 12306 / Tavily；`mcp_server/`（MCP 服务端层）不依赖 `app`；两层共用 `config/`（配置、日志、纯格式化工具）。
+- **MCP 连接有两种模式**：`MCP_HTTP_URL` 为空（默认）时与 MCP Server **同进程直连**，无需额外启动服务；填 `http://127.0.0.1:9000/mcp` 则走远程 **Streamable HTTP** 模式，可先启动 `start_mcp.bat`。
 - **LLM 唯一入口**：所有 Agent 通过 `app/llm/client.py` 的 `LLMClientFactory` 使用 `.env` 中的 `CHATGPT_FREE_*`（OpenAI 兼容接口）。
-- **全部工具走 MCP**：搜索、路线规划、逆地理编码均由 `mcp_server/tools/` 暴露，Agent 与 FastAPI 不再绕过 MCP 直连第三方 SDK。
+- **全部工具走 MCP**：搜索、路线规划、内容校验、来源整理、逆地理编码均由 `mcp_server/tools/` 暴露。
 
 ---
 
 ## 📁 目录结构
 
 ```text
-langgraph_demo (分支 mcp-v1.0)
-├── app/                           # 🧠 Agent / 应用层
-│   ├── cli.py                     # 命令行入口（原 main.py 实现）
+langgraph_demo
+├── app/                           # Agent / 应用层
+│   ├── cli.py                     # 命令行入口
 │   ├── api/app.py                 # FastAPI：REST + SSE + 静态页面
 │   ├── agents/                    # 意图 / 搜索 / 路线 / 综合规划 Agent
 │   ├── workflow/                  # LangGraph 图定义与状态
 │   ├── memory/                    # 会话记忆（JSON 存储 + REST 路由）
 │   ├── llm/client.py              # LLMClientFactory
 │   └── mcp/                       # 消费端：client.py + adapter.py
-├── mcp_server/                    # 🔌 MCP 服务端层（不依赖 app）
+├── mcp_server/                    # MCP 服务端层（不依赖 app）
 │   ├── __main__.py · app.py       # 启动入口与 FastMCP 装配
 │   ├── tools/                     # 5 个 MCP 工具（一工具一模块）
 │   ├── prompts.py · resources.py  # 2 个 Prompt + 1 个 Resource
@@ -72,15 +70,13 @@ langgraph_demo (分支 mcp-v1.0)
 │   └── providers/                 # 外部能力适配器
 │       ├── amap/                  # 高德客户端与校验器
 │       └── train12306/            # 12306 适配器 + skill/（技能脚本与车站数据）
-├── config/                        # 双层共用：settings.py · logging.py · formatting.py
+├── config/                        # 两层共用：settings.py · logging.py · formatting.py
 ├── data/                          # 运行时数据：memory/（会话 JSON 被忽略）
-├── logs/                          # 运行日志（被忽略）
 ├── web/index.html                 # 前端单页（挂载到 /ui）
-├── scripts/legacy/                # 归档的旧一次性脚本
 ├── tests/                         # 边界测试、工具契约测试与联网冒烟脚本
-├── main.py · frontend_api.py      # 兼容入口垫片（保留原启动命令）
-├── start_mcp.bat                  # Windows 启动远程 MCP 服务
-└── instruction/                   # 项目报告与说明文档
+├── main.py · frontend_api.py      # 命令行与 Web 服务入口
+├── start_mcp.bat                  # Windows 启动独立 MCP 服务
+└── logs/                          # 运行日志（被忽略）
 ```
 
 ---
@@ -151,7 +147,7 @@ LOG_LEVEL=INFO
 python frontend_api.py
 ```
 
-浏览器打开 <http://127.0.0.1:8000/ui> ，API 文档见 <http://127.0.0.1:8000/docs>。
+浏览器打开 <http://127.0.0.1:8000/ui>，API 文档见 <http://127.0.0.1:8000/docs>。
 
 **方式 B：命令行单次运行**
 
@@ -215,7 +211,7 @@ flowchart LR
     I -->|travel| T[travel<br/>路线 + 搜索] --> E
 ```
 
-- `route` 由 `RouteAgent` 解析起终点并调用 `route_planning`，缺失终点时会结合 GPS（经 `reverse_geocode` 工具）/ 对话上下文补全。
+- `route` 由 `RouteAgent` 解析起终点并调用 `route_planning`，缺失终点时结合 GPS（经 `reverse_geocode` 工具）或对话上下文补全。
 - `search` 经 MCP `web_search` 检索攻略并生成结果。
 - `travel` 并发执行「攻略搜索 + 路线规划」，再由 `TravelAgent` 汇总为完整方案并做内容校验。
 
@@ -225,12 +221,12 @@ flowchart LR
 
 | 变量 | 必填 | 默认值 | 说明 |
 |---|---|---|---|
-| `CHATGPT_FREE_API_KEY` | ✅ | — | OpenAI 兼容接口密钥 |
+| `CHATGPT_FREE_API_KEY` | 是 | — | OpenAI 兼容接口密钥 |
 | `CHATGPT_FREE_BASE_URL` | | `https://api.chatanywhere.tech/v1` | 接口地址 |
 | `CHATGPT_FREE_MODEL_NAME` | | `gpt-4o-mini` | 模型名 |
 | `LLM_TIMEOUT` | | `60` | LLM 请求超时（秒） |
-| `AMAP_API_KEY` | ✅ | — | 高德地图 Web 服务密钥 |
-| `TAVILY_API_KEY` | ✅ | — | Tavily 搜索密钥 |
+| `AMAP_API_KEY` | 是 | — | 高德地图 Web 服务密钥 |
+| `TAVILY_API_KEY` | 是 | — | Tavily 搜索密钥 |
 | `TAVILY_MAX_RESULTS` | | `5` | 单次搜索结果数 |
 | `MCP_HTTP_URL` | | 空 | 空 = 同进程直连；非空 = 远程 Streamable HTTP |
 | `MCP_HTTP_HOST` / `MCP_HTTP_PORT` | | `0.0.0.0` / `9000` | 独立 MCP 服务监听地址 |
@@ -242,8 +238,8 @@ flowchart LR
 
 | 路径 | 内容 | 是否入库 |
 |---|---|---|
-| `data/memory/*.json` | 会话历史与索引（运行时生成） | ❌ 已忽略 |
-| `logs/` | 运行日志 | ❌ 已忽略 |
+| `data/memory/*.json` | 会话历史与索引（运行时生成） | 已忽略 |
+| `logs/` | 运行日志 | 已忽略 |
 
 ---
 
@@ -257,7 +253,7 @@ git ls-files | findstr /i ".env"     # Windows
 git ls-files | grep -i "\.env"       # macOS / Linux
 ```
 
-- 撤销误提交的密钥后，记得**立即在服务商侧轮换**（历史仍可被检索到）。
+- 密钥一旦误提交，立即在服务商侧轮换。
 
 ---
 
@@ -267,17 +263,10 @@ git ls-files | grep -i "\.env"       # macOS / Linux
 Web 服务默认监听 `0.0.0.0:8000`，独立 MCP 服务监听 `9000`。改端口时同步修改 `MCP_HTTP_PORT` / `MCP_HTTP_URL`。
 
 **GPS 定位没有生效**
-浏览器定位要求 HTTPS 或 `localhost`；首次使用需授权。前端会调用 `/location` 逆地理编码，网络需能访问高德接口。
+浏览器定位要求 HTTPS 或 `localhost`，首次使用需授权。前端会调用 `/location` 逆地理编码，网络需能访问高德接口。
 
 **火车查询偶尔失败**
 12306 查询为实时抓取，可能受频控或验证影响；`route_planning` 会回退到距离估算，结果中会标注数据质量。
 
 **Windows 控制台中文乱码**
-`start_mcp.bat` 已设置 `chcp 65001` 与 `PYTHONUTF8=1`；直接在终端运行时建议先执行 `chcp 65001`。
-
----
-
-## 📄 参考资料
-
-- 设计说明与验收报告：`instruction/project_mcp_final_report.md`
-- 旧版实现（master 分支）：`app.py` + `agents/` + `mcp_server/`
+`start_mcp.bat` 已设置 `chcp 65001` 与 `PYTHONUTF8=1`；直接在终端运行建议先执行 `chcp 65001`。

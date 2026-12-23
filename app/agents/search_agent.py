@@ -1,7 +1,4 @@
-"""
-Search Agent - 经统一 MCPAdapter 调用 web_search 工具，再用 LLM 生成旅游攻略。
-Agent 自身不再直接持有 Tavily 客户端或 API Key。
-"""
+"""搜索智能体：经 MCP 的 web_search 获取原料，再由 LLM 生成旅游攻略。"""
 from datetime import datetime
 from typing import Optional
 
@@ -12,7 +9,7 @@ logger = get_logger(__name__)
 
 
 class AgentResponse:
-    """统一返回格式"""
+    """统一返回格式。"""
     def __init__(self, success: bool, content: str = "", metadata: dict = None, error: str = ""):
         self.success = success
         self.content = content
@@ -21,10 +18,7 @@ class AgentResponse:
 
 
 class Search:
-    """
-    搜索智能体 - 经 MCP 的 web_search 工具获取原始搜索数据，
-    流程：MCP 搜索 → LLM 生成攻略 → 格式化来源 → 返回
-    """
+    """流程：MCP 搜索 → LLM 生成攻略 → 格式化来源。"""
 
     def __init__(self, mcp_adapter=None):
         if mcp_adapter is None:
@@ -35,11 +29,11 @@ class Search:
         logger.info("✅ 初始化 SearchAgent（统一 MCPAdapter 模式）")
 
     async def search(self, destination: str) -> AgentResponse:
-        """执行旅游搜索并生成攻略"""
+        """搜索并生成攻略。"""
         try:
             logger.info(f"🔍 开始生成 {destination} 的景点信息")
 
-            # --- 步骤 A: 通过 MCP 工具搜索 ---
+            # 1. 调用 MCP 搜索
             search_data = await self.mcp_adapter.call_tool_json(
                 "web_search", {"destination": destination}
             )
@@ -52,7 +46,7 @@ class Search:
             structured_data = search_data.get("structured_data") or []
             query_count = search_data.get("query_count") or len(structured_data)
 
-            # --- 步骤 B: LLM 生成攻略 ---
+            # 2. LLM 生成攻略
             prompt = f"""你是一个专业的旅游攻略(只查旅游地信息，不做路线规划)撰写专家。
 根据以下从互联网搜索到的关于"{destination}"的原始信息，整理出一份完整、实用、结构清晰的旅游攻略。
 
@@ -114,7 +108,7 @@ class Search:
             article = await self.llm.ainvoke(prompt)
             logger.info(f"✅ LLM 生成完成，长度: {len(article)} 字符")
 
-            # --- 步骤 C: 格式化来源 ---
+            # 3. 格式化来源
             all_sources = []
             for result in structured_data:
                 for source in result.get("sources", []):
@@ -146,7 +140,7 @@ class Search:
             return self._fallback_response(destination, str(e))
 
     def _fallback_response(self, destination: str, error: str = "") -> AgentResponse:
-        """降级方案：明确标记为失败态 + 非实时数据，不再伪装成成功攻略（P1-10）"""
+        """搜索失败时的降级回复（明确标注非实时数据）。"""
         msg = (
             f"# {destination} 旅游信息\n\n"
             f"⚠️ **以下为通用建议，非实时搜索数据**\n\n"

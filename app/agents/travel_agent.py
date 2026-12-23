@@ -1,9 +1,4 @@
-"""
-TravelAgent v3.0 - 架构清晰版
-- Search Agent: 经统一 MCPAdapter 调用 web_search 工具
-- Route Agent: 经统一 MCPAdapter 调用 route_planning 工具
-- TravelAgent: 协调两者，整合输出
-"""
+"""综合规划智能体：协调 Search 与 RouteAgent，整合为完整出行方案。"""
 import json
 import re
 from typing import Dict, Any
@@ -25,10 +20,10 @@ class TravelResponse(BaseModel):
 
 class TravelAgent:
     def __init__(self, mcp_adapter=None):
-        logger.info("✅ 初始化 TravelAgent v3.0")
+        logger.info("✅ 初始化 TravelAgent")
         logger.info("   SearchAgent / RouteAgent: 统一 MCPAdapter 模式")
 
-        # 与 RouteAgent / 主入口 / SearchAgent 共用同一个 MCPAdapter（P0-4）
+        # 与 Search / RouteAgent 共用同一个 MCPAdapter
         if mcp_adapter is None:
             from app.mcp.adapter import get_mcp_adapter
             mcp_adapter = get_mcp_adapter()
@@ -38,17 +33,12 @@ class TravelAgent:
 
         self.llm = LLMClientFactory.create_chatter()
 
-    # ============================
-    # 起点/终点解析
-    # ============================
+    # 起点 / 终点解析
     async def _parse_start_end(self, user_input: str, gps_coords: str = None):
-        """
-        三层兜底解析：LLM → split → GPS坐标逆地理编码
-        返回 (origin, destination)
-        """
+        """三层解析起终点：LLM → 按「到」拆分 → GPS 逆地理编码。"""
         user_input = user_input.strip()
 
-        # 第1层：LLM 智能解析
+        # 1. LLM 解析
         try:
             prompt = f"""你是一个精确的地址解析器。从输入中提取出发地(origin)和目的地(destination)，只输出 JSON。
 
@@ -80,7 +70,7 @@ class TravelAgent:
         except Exception as e:
             logger.debug(f"LLM解析失败，降级到split: {e}")
 
-        # 第2层：按"到"拆分
+        # 2. 按「到」拆分
         if "到" in user_input:
             parts = user_input.split("到")
             origin = parts[0].strip()
@@ -89,7 +79,7 @@ class TravelAgent:
                 logger.info(f"✅ Split解析成功: {origin} → {destination}")
                 return origin, destination
 
-        # 第3层：没有起点 → 用 GPS 坐标逆地理编码（经 MCP reverse_geocode 工具）
+        # 3. 缺起点：GPS 坐标经 MCP 逆地理编码
         destination = user_input
         origin = ""
         if gps_coords:
@@ -110,11 +100,9 @@ class TravelAgent:
 
         return origin, destination
 
-    # ============================
-    # 格式清洗
-    # ============================
+    # 输出清洗
     async def _format_final_output(self, raw_output: str) -> str:
-        """清理 LLM 输出中的代码块标记和无关内容"""
+        """清理 LLM 输出中的代码块标记与空行。"""
         if not raw_output:
             return ""
 
@@ -133,9 +121,7 @@ class TravelAgent:
 
         return cleaned
 
-    # ============================
     # 时间信息
-    # ============================
     def _get_current_time_info(self) -> dict:
         now = datetime.now()
         weekdays = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"]
@@ -150,31 +136,27 @@ class TravelAgent:
             "is_evening": now.hour >= 18 or now.hour < 6,
         }
 
-    # ============================
-    # 主入口：综合旅游规划
-    # ============================
+    # 主入口
     async def comprehensive_travel(self, user_input: str, gps_coords: str = None) -> TravelResponse:
         try:
             logger.info("===== TravelAgent 开始综合旅游规划 =====")
 
-            # ---- 0. 获取当前时间 ----
             time_info = self._get_current_time_info()
             logger.info(f"⏱ 当前时间: {time_info['datetime']} {time_info['weekday']}")
 
-            # ---- 1. 解析起点和终点 ----
+            # 1. 解析起终点
             origin, destination = await self._parse_start_end(user_input, gps_coords=gps_coords)
             if not destination:
                 return TravelResponse(success=False, error="无法识别目的地，请重新输入")
 
-            # ---- 2. 调用 Search Agent（经统一 MCPAdapter 调用 web_search）----
+            # 2. 调用 Search
             logger.info(f"🔍 SearchAgent 搜索攻略: {destination}")
             search_res = await self.search_agent.search(destination)
-            # 降级响应 success=False 但 content 里有「非实时数据」提示，
-            # 仍需把它交给 LLM，避免下游误以为拿到了真实攻略（P1-10）
+            # 降级响应仍交给 LLM，并在提示中注明非实时数据
             article = search_res.content or "暂无攻略信息"
             logger.info(f"✅ 攻略获取完成，长度: {len(article)} 字符")
 
-            # ---- 3. 调用 Route Agent（统一 MCPAdapter）----
+            # 3. 调用 RouteAgent
             logger.info(f"🚗 RouteAgent 规划路线: {origin or '当前定位'} → {destination}")
             route_result = await self.route_agent.plan_route(
                 start=origin,
@@ -184,8 +166,7 @@ class TravelAgent:
 
             route_str = ""
             route_success = False
-            # 数据质量字段（DEF-04）：route_agent 已把 MCP 层标注透传进 content，
-            # 这里必须接住，否则整合提示词会把估算数据说成「实时精确」。
+            # 透传数据质量标注，避免把估算数据描述为实时
             data_quality = "unknown"
             is_realtime = False
             warnings: list = []
@@ -199,14 +180,13 @@ class TravelAgent:
                 is_realtime = bool(res_content.get("is_realtime", False))
                 warnings = list(res_content.get("warnings") or [])
 
-                # 组装分段路线文本 - 适配 RoutePlanner 三段式输出（12306 技能余票）
+                # 组装路线文本
                 route_lines = [f"## 🚗 交通路线: {origin or '当前定位'} → {destination}\n"]
                 route_lines.append(f"⏱ 当前时间: {time_info['datetime']} {time_info['weekday']}\n")
 
                 for seg in segments:
                     route_lines.append(f"### 第{seg['step']}段: {seg['icon']} {seg['mode']}")
                     route_lines.append(f"  📍 {seg['from']} → {seg['to']}")
-                    # ✅ 显示距离和时长（如果有）
                     if seg.get('distance'):
                         route_lines.append(f"  📏 距离: {seg['distance']:.1f} km")
                     if seg.get('duration'):
@@ -215,7 +195,6 @@ class TravelAgent:
                     route_lines.append(f"  {seg['detail']}")
                     route_lines.append("")
 
-                # 总耗时/费用统计
                 total_duration = route_dict.get("total_duration")
                 total_cost = route_dict.get("total_cost")
                 total_distance = route_dict.get("total_distance")
@@ -251,7 +230,7 @@ class TravelAgent:
                     f"📌 建议在「铁路12306」APP 或航空公司官网查询实时班次和票价。"
                 )
 
-            # ---- 4. 整合最终回答 ----
+            # 4. 整合最终回答
             quality_label = "实时数据" if (is_realtime and data_quality == "real") else "含估算成分、非实时数据"
             quality_block = (
                 "【数据质量声明】\n"
@@ -292,7 +271,7 @@ class TravelAgent:
             final_answer = await self.llm.ainvoke(final_prompt)
             final_answer = await self._format_final_output(final_answer)
 
-            # 免责声明由代码强制追加，不依赖 LLM 自觉（DEF-04）
+            # 免责声明固定追加
             if not is_realtime or data_quality != "real":
                 final_answer += (
                     "\n\n⚠️ 本次方案含估算数据（票价/耗时可能非实时），"
@@ -318,6 +297,6 @@ class TravelAgent:
             return TravelResponse(success=False, error=str(e))
 
     async def close(self):
-        """关闭资源"""
+        """释放资源。"""
         await self.route_agent.close()
         logger.info("🔌 TravelAgent 资源已释放")

@@ -1,7 +1,4 @@
-"""
-api.py
-记忆模块 FastAPI 路由 — 供前端调用的 REST 接口
-"""
+"""会话记忆的 REST 路由。"""
 import json
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -12,7 +9,6 @@ from .manager import get_memory_manager
 router = APIRouter(prefix="/memory", tags=["memory"])
 
 
-# ── 响应模型 ────────────────────────────────
 
 class SessionItem(BaseModel):
     id: str
@@ -48,11 +44,10 @@ class DeleteResponse(BaseModel):
     message: str
 
 
-# ── 路由 ────────────────────────────────────
 
 @router.get("/sessions", response_model=SessionListResponse)
 async def list_sessions(limit: int = 50):
-    """获取历史会话列表"""
+    """会话列表。"""
     mgr = get_memory_manager()
     sessions = mgr.list_sessions(limit)
     items = [
@@ -70,7 +65,7 @@ async def list_sessions(limit: int = 50):
 
 @router.get("/sessions/{session_id}", response_model=SessionDetailResponse)
 async def get_session(session_id: str):
-    """获取某个会话的完整内容"""
+    """单个会话详情。"""
     mgr = get_memory_manager()
     session = mgr.get_session(session_id)
     if not session:
@@ -96,7 +91,7 @@ async def get_session(session_id: str):
 
 @router.delete("/sessions/{session_id}", response_model=DeleteResponse)
 async def delete_session(session_id: str):
-    """删除某个会话"""
+    """删除单个会话。"""
     mgr = get_memory_manager()
     ok = mgr.delete_session(session_id)
     if not ok:
@@ -106,7 +101,7 @@ async def delete_session(session_id: str):
 
 @router.post("/sessions", response_model=dict)
 async def create_session():
-    """创建一个新会话，返回 session_id"""
+    """新建会话。"""
     mgr = get_memory_manager()
     session_id = mgr.store.create_session()
     return {"success": True, "session_id": session_id}
@@ -114,7 +109,7 @@ async def create_session():
 
 @router.delete("/sessions", response_model=DeleteResponse)
 async def clear_all_sessions():
-    """清空所有会话"""
+    """清空全部会话。"""
     mgr = get_memory_manager()
     mgr.clear_all()
     return DeleteResponse(success=True, message="已清空所有会话")

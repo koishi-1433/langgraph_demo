@@ -1,7 +1,4 @@
-"""
-意图识别智能体
-分析user_input,输出WorkflowState中定义的intent（chat or workflow_1 or workflow_2）
-"""
+"""意图识别：把用户输入分类为 chat / route / search / travel。"""
 import json
 import re
 
@@ -11,9 +8,8 @@ from app.workflow.state import AgentResponse
 
 logger = get_logger(__name__)
 
-# 只匹配「标签行」，不再对整段响应做子串匹配（P1-8）。
-# 否则 LLM 解释里出现 "该输入不含 travel 意图" 也会被判成 travel。
-# 兼容：中文/英文冒号、Markdown 加粗、intent/confidence 英文标签、JSON 输出。
+# 只匹配标签行，避免解释文字中的意图名被误判；
+# 兼容中英文冒号、Markdown 加粗与 JSON 输出。
 _VALID_INTENTS = ("chat", "route", "search", "travel")
 _INTENT_RE = re.compile(
     r"(?:^|\n)\s*\**\s*(?:意图|intent)\s*\**\s*[:：]\s*\**\s*(chat|route|search|travel)\b",
@@ -26,11 +22,7 @@ _CONFIDENCE_RE = re.compile(
 
 
 def _parse_intent_response(response_text: str):
-    """从 LLM 响应中解析 (intent, confidence)。
-
-    解析失败一律保守降级为 ("chat", 0.5)：宁可走简单对话，也不要因为
-    响应里的解释文字误启动复杂工作流。
-    """
+    """解析 (intent, confidence)，失败时降级为 ("chat", 0.5)。"""
     raw = response_text or ""
     intent = None
     confidence = None
@@ -39,7 +31,6 @@ def _parse_intent_response(response_text: str):
     if m:
         intent = m.group(1).lower()
 
-    # 兼容 LLM 直接返回 JSON 的情况
     if intent is None:
         try:
             data = json.loads(raw)
@@ -61,7 +52,7 @@ def _parse_intent_response(response_text: str):
             confidence = None
 
     if confidence is not None:
-        if confidence > 1:  # 兼容 "95" 表示 95%
+        if confidence > 1:  # 百分比写法
             confidence /= 100
         confidence = min(1.0, max(0.0, confidence))
 
@@ -75,25 +66,16 @@ def _parse_intent_response(response_text: str):
 
 
 class IntentRecognition:
-    """
-    意图识别智能体：
-        负责判断用户意图是普通对话（chat）、route（纯出行）、search（纯景点查询）还是 travel（旅游规划）
-    """
+    """意图分类智能体。"""
 
     def __init__(self):
-        """"初始化意图识别器"""
-        # 使用工厂模式创建专门用于意图识别的客户端（低温度，保证稳定性，即：尽量把保证每次AI回答一致）
+        """初始化意图识别器。"""
+        # 低温配置，保证分类稳定
         self.llm = LLMClientFactory.create_intent_recognizer()
         logger.info("初始化意图识别智能体")
 
     async def recognize(self, user_input: str) -> AgentResponse:
-        """
-        识别用户意图
-        Args：
-            user_input:str 用户输入
-        Returns:
-            意图识别结果
-        """
+        """识别用户意图并返回 AgentResponse。"""
         try:
             logger.info(f"识别用户意图：{user_input[:50]}...")
 
@@ -139,15 +121,13 @@ class IntentRecognition:
             意图: [intent]
             置信度: [confidence]"""
 
-            # 获取llm响应
             response_text = await self.llm.ainvoke(prompt.format(user_input=user_input))
 
-            # 解析响应：只取标签行的 intent / confidence，不再全文子串匹配（P1-8）
+            # 解析标签行中的 intent / confidence
             intent, confidence = _parse_intent_response(response_text)
 
             logger.info(f"✓ 意图识别完成: {intent} (置信度: {confidence})")
 
-            # 封装 Agent 响应
             return AgentResponse(
                 success=True,
                 content={
