@@ -12,3 +12,8 @@ _acceptance/
 .ruff_cache/
 .coverage
 .workbuddy/
+
+# 打包产物
+*.egg-info/
+build/
+dist/

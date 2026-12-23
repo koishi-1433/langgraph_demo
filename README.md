@@ -44,7 +44,7 @@ flowchart LR
 ```
 
 - **分层边界**：`app/`（Agent 应用层）只经 `app/mcp/` 的适配器调用工具，不直接访问高德 / 12306 / Tavily；`mcp_server/`（MCP 服务端层）不依赖 `app`；两层共用 `config/`（配置、日志、纯格式化工具）。
-- **MCP 连接默认走 Streamable HTTP**：`.env` 中 `MCP_HTTP_URL=http://127.0.0.1:9000/mcp`，运行主程序前先启动独立 MCP 服务 `start_mcp.bat`；把 `MCP_HTTP_URL` 留空则回退为同进程直连，无需额外启动服务。
+- **MCP 连接默认走 Streamable HTTP**：`.env` 中 `MCP_HTTP_URL=http://127.0.0.1:9000/mcp`，运行主程序前先启动独立 MCP 服务（`python mcp_server/app.py`）；把 `MCP_HTTP_URL` 留空则回退为同进程直连，无需额外启动服务。
 - **LLM 唯一入口**：所有 Agent 通过 `app/llm/client.py` 的 `LLMClientFactory` 使用 `.env` 中的 `CHATGPT_FREE_*`（OpenAI 兼容接口）。
 - **全部工具走 MCP**：搜索、路线规划、内容校验、来源整理、逆地理编码均由 `mcp_server/tools/` 暴露。
 
@@ -63,19 +63,20 @@ langgraph_demo
 │   ├── llm/client.py              # LLMClientFactory
 │   └── mcp/                       # 消费端：client.py + adapter.py
 ├── mcp_server/                    # MCP 服务端层（不依赖 app）
-│   ├── __main__.py · app.py       # 启动入口与 FastMCP 装配
+│   ├── app.py                     # 启动入口与 FastMCP 装配
 │   ├── tools/                     # 5 个 MCP 工具（一工具一模块）
 │   ├── prompts.py · resources.py  # 2 个 Prompt + 1 个 Resource
-│   ├── services/                  # route_planner.py 等工具编排逻辑
+│   ├── services/                  # route_planner/（models · text · train · planner）等编排逻辑
 │   └── providers/                 # 外部能力适配器
-│       ├── amap/                  # 高德客户端与校验器
+│       ├── amap/                  # 高德客户端（client · geocoding · routing · address · validators）
 │       └── train12306/            # 12306 适配器 + scripts/（查询脚本）+ data/（车站缓存）
 ├── config/                        # 两层共用：settings.py · logging.py · formatting.py
 ├── data/                          # 运行时数据：memory/（会话 JSON 被忽略）
-├── web/index.html                 # 前端单页（挂载到 /ui）
-├── tests/                         # 边界测试、工具契约测试与联网冒烟脚本
+├── web/                           # 前端单页（挂载到 /ui）：index.html + css/app.css + js/{app,gps,history}.js
+├── tests/                         # 边界测试、工具契约测试与联网冒烟测试
+├── pyproject.toml                 # 项目元数据、依赖范围与 pytest / ruff 配置
 ├── main.py · frontend_api.py      # 命令行与 Web 服务入口
-├── start_mcp.bat                  # Windows 启动独立 MCP 服务
+├── mcp_http.py                    # MCP 服务启动入口（Streamable HTTP）
 └── logs/                          # 运行日志（被忽略）
 ```
 
@@ -102,13 +103,12 @@ python -m venv .venv
 # Windows: .venv\Scripts\activate
 # macOS/Linux: source .venv/bin/activate
 
-pip install fastapi uvicorn pydantic pydantic-settings python-dotenv \
-            langgraph langchain-core langchain-openai langchain-tavily \
-            tenacity aiohttp fastmcp
+pip install -e .
+# 含测试与静态检查工具：
+pip install -e ".[dev]"
 ```
 
-> LangChain 生态版本耦合较紧，升级时建议整体升级；安装完成后可用
-> `pip freeze > requirements.txt` 固定当前可运行组合。
+依赖版本范围定义在 `pyproject.toml`；`langgraph` / `langchain-*` / `fastmcp` 版本耦合较紧，升级时建议整体验证。
 
 ### 3. 配置 `.env`
 
@@ -160,11 +160,11 @@ python main.py
 **方式 C：独立 MCP 服务（Streamable HTTP 模式必需）**
 
 ```bash
-start_mcp.bat
-# 等价于：python -X utf8 -m mcp_server
+python mcp_server/app.py
+# 或等价根入口：python mcp_http.py
 ```
 
-`start_mcp.bat` 会优先使用项目内 `.venv` / `venv`，其次当前 conda 环境，最后回退 PATH 中的 `python`；需已安装 `fastmcp` 等依赖。
+也可用 `python -X utf8 mcp_server/app.py` 启动。
 
 服务端点为 `http://127.0.0.1:9000/mcp`，与 `.env` 中 `MCP_HTTP_URL` 一致。远程模式下主程序（方式 A / B）依赖该服务先启动；若把 `MCP_HTTP_URL` 留空，则回退为同进程直连，无需单独启动。
 
@@ -270,4 +270,4 @@ Web 服务默认监听 `0.0.0.0:8000`，独立 MCP 服务监听 `9000`。改端�
 12306 查询为实时抓取，可能受频控或验证影响；`route_planning` 会回退到距离估算，结果中会标注数据质量。
 
 **Windows 控制台中文乱码**
-`start_mcp.bat` 已设置 `chcp 65001` 与 `PYTHONUTF8=1`；直接在终端运行建议先执行 `chcp 65001`。
+建议先执行 `chcp 65001`，或设置环境变量 `PYTHONUTF8=1` / `PYTHONIOENCODING=utf-8`；启动命令中的 `python -X utf8` 也会强制 UTF-8 模式。

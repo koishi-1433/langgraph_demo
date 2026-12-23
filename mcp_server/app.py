@@ -1,10 +1,17 @@
 """MCP 服务端装配与启动入口：注册 tools / prompts / resources。"""
 import asyncio
+import sys
+from pathlib import Path
 
-from mcp_server import __version__
-from mcp_server.instance import mcp
-from config.settings import settings
-from config.logging import get_logger
+# 支持 python mcp_server/app.py 直接启动时定位项目根
+_ROOT = Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from mcp_server import __version__  # noqa: E402
+from mcp_server.instance import mcp  # noqa: E402
+from config.settings import settings  # noqa: E402
+from config.logging import get_logger  # noqa: E402
 
 # 导入即完成注册
 from mcp_server import prompts as _prompts  # noqa: F401,E402

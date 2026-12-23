@@ -8,6 +8,7 @@ from config.logging import get_logger
 from app.llm.client import LLMClientFactory
 from app.agents.search_agent import Search
 from app.agents.route_agent import RouteAgent
+from app.agents.location_utils import parse_origin_destination, resolve_gps_area
 
 logger = get_logger(__name__)
 
@@ -71,32 +72,17 @@ class TravelAgent:
             logger.debug(f"LLM解析失败，降级到split: {e}")
 
         # 2. 按「到」拆分
-        if "到" in user_input:
-            parts = user_input.split("到")
-            origin = parts[0].strip()
-            destination = parts[1].strip()
-            if origin and destination:
-                logger.info(f"✅ Split解析成功: {origin} → {destination}")
-                return origin, destination
+        origin, destination = parse_origin_destination(user_input)
+        if origin and destination:
+            logger.info(f"✅ Split解析成功: {origin} → {destination}")
+            return origin, destination
 
         # 3. 缺起点：GPS 坐标经 MCP 逆地理编码
-        destination = user_input
-        origin = ""
         if gps_coords:
-            try:
-                parts = gps_coords.split(",")
-                if len(parts) == 2:
-                    regeo_coords = f"{parts[1]},{parts[0]}"
-                    loc = await self.mcp_adapter.call_tool_json(
-                        "reverse_geocode", {"location": regeo_coords}
-                    )
-                    if loc.get("status") == "success":
-                        city = loc.get("city", "")
-                        district = loc.get("district", "")
-                        origin = f"{city}{district}" if district else city
-                        logger.info(f"✅ GPS坐标逆地理编码: {gps_coords} → {origin}")
-            except Exception as e:
-                logger.warning(f"GPS逆地理编码失败: {e}")
+            city, district = await resolve_gps_area(self.mcp_adapter, gps_coords)
+            origin = f"{city}{district}" if district else city
+            if origin:
+                logger.info(f"✅ GPS坐标逆地理编码: {gps_coords} → {origin}")
 
         return origin, destination
 

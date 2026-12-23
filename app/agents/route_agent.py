@@ -1,10 +1,10 @@
 """路线规划智能体：经 MCPAdapter 调用 route_planning。"""
-import json
 from typing import Dict, Any
 from pydantic import BaseModel
 from datetime import datetime, timedelta
 
 from config.logging import get_logger
+from app.agents.location_utils import strip_place_prefix
 
 logger = get_logger(__name__)
 
@@ -26,21 +26,10 @@ class RouteAgent:
         logger.info("✅ 初始化 RouteAgent（统一 MCPAdapter 模式）")
 
     async def _call_mcp_tool(self, tool_name: str, arguments: dict) -> dict:
-        """调用 MCP 工具并返回解析后的 JSON。"""
+        """调用 MCP 工具并返回解析后的 JSON（复用 adapter 的解析逻辑）。"""
+        logger.info(f"📡 MCP 调用: {tool_name}({arguments})")
         try:
-            logger.info(f"📡 MCP 调用: {tool_name}({arguments})")
-
-            result = await self.mcp_adapter.call_tool(tool_name, arguments)
-
-            if getattr(result, 'content', None):
-                text_content = result.content[0].text
-                try:
-                    return json.loads(text_content)
-                except json.JSONDecodeError:
-                    return {"success": False, "error": f"无法解析 MCP 返回: {text_content[:200]}"}
-
-            return {"success": False, "error": "MCP 工具返回空结果"}
-
+            return await self.mcp_adapter.call_tool_json(tool_name, arguments)
         except Exception as e:
             logger.error(f"❌ MCP 工具调用失败 [{tool_name}]: {e}")
             raise
@@ -55,17 +44,8 @@ class RouteAgent:
         full_address: dict = None
     ) -> RouteAgentResponse:
         """规划路线；mode 为 auto / driving / transit / train。"""
-        def clean_loc(s: str) -> str:
-            if not s:
-                return ""
-            s = s.strip()
-            for prefix in ["从", "到", "去", "往"]:
-                if s.startswith(prefix):
-                    s = s[len(prefix):].strip()
-            return s
-
-        start = clean_loc(start) if start else ""
-        end = clean_loc(end)
+        start = strip_place_prefix(start)
+        end = strip_place_prefix(end)
 
         logger.info(f"RouteAgent 输入: start={start or '当前定位'}, end={end}, mode={mode}")
 

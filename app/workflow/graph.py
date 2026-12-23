@@ -15,33 +15,14 @@ from app.llm.client import LLMClientFactory
 from config.logging import get_logger
 from app.mcp.adapter import get_mcp_adapter
 from app.workflow.state import WorkflowState
+from app.agents.location_utils import (
+    looks_like_place,
+    parse_gps_coords,
+    parse_origin_destination,
+    resolve_gps_area,
+)
 
 logger = get_logger(__name__)
-
-
-# 地名合法性校验：只排除查询词与商业 POI 后缀，其余交给地理编码判断
-_QUERY_WORDS = (
-    "好玩", "景点", "美食", "推荐", "攻略", "怎么", "多少", "天气",
-    "多少钱", "几天", "安排", "路线", "哪里", "哪些", "附近",
-)
-_POI_SUFFIXES = (
-    "体验店", "生活馆", "便利店", "旗舰店", "专卖店", "连锁店",
-    "小区", "大厦", "商场", "写字楼", "超市", "咖啡厅", "餐厅", "饭店",
-)
-
-
-def _looks_like_place(name: str) -> bool:
-    """判断抽取结果是否像可用于地理编码的地名。"""
-    if not name:
-        return False
-    text = name.strip()
-    if not 2 <= len(text) <= 12:
-        return False
-    if any(w in text for w in _QUERY_WORDS):
-        return False
-    if text.endswith(_POI_SUFFIXES):
-        return False
-    return True
 
 
 class TravelPlanWorkflow:
@@ -191,47 +172,23 @@ class TravelPlanWorkflow:
 
     # 解析起终点；缺起点时用 GPS 反查
     async def _parse_route_info(self, user_input: str, gps_coords: str = None):
-        origin = ""
-        destination = ""
-        mode = "auto"
-
         # 只接受城市 / 地名，不接受商店、小区
-        user_input = user_input.replace("的路线", "").replace("怎么走", "").strip()
-
-        for prefix in ["从", "到", "去", "往"]:
-            if user_input.startswith(prefix):
-                user_input = user_input[len(prefix):].strip()
-
-        if "到" in user_input:
-            parts = user_input.split("到")
-            origin = parts[0].strip()
-            destination = parts[1].strip()
-        else:
-            destination = user_input.strip()
+        origin, destination = parse_origin_destination(user_input)
 
         # 排除查询词与商业 POI，不合法时置空交由上层追问
-        if origin and not _looks_like_place(origin):
+        if origin and not looks_like_place(origin):
             logger.warning(f"出发地不像有效地名，已忽略: {origin!r}")
             origin = ""
-        if destination and not _looks_like_place(destination):
+        if destination and not looks_like_place(destination):
             logger.warning(f"目的地不像有效地名，已忽略: {destination!r}")
             destination = ""
 
-        # GPS 兜底：逆地理编码取城市
+        # GPS 兜底：逆地理编码取区/市
         if not origin and gps_coords:
-            try:
-                parts = gps_coords.split(",")
-                if len(parts) == 2:
-                    loc = await self.mcp_adapter.call_tool_json(
-                        "reverse_geocode", {"location": f"{parts[1]},{parts[0]}"}
-                    )
-                    if loc.get("status") == "success":
-                        origin = loc.get("district", "") or loc.get("city", "")
-            except Exception as e:
-                logger.warning(f"GPS 逆地理编码失败: {e}")
-                origin = ""
+            city, district = await resolve_gps_area(self.mcp_adapter, gps_coords)
+            origin = district or city
 
-        return origin, destination, mode
+        return origin, destination, "auto"
 
     def _generate_train_schemes(self, route_dict: dict) -> str:
         """从路线字典生成火车方案文本。"""
@@ -304,14 +261,9 @@ class TravelPlanWorkflow:
             return state
 
         lat, lng = None, None
-        if state.get("gps_coords"):
-            parts = state["gps_coords"].split(",")
-            if len(parts) == 2:
-                try:
-                    lat = float(parts[0].strip())
-                    lng = float(parts[1].strip())
-                except ValueError:
-                    lat, lng = None, None
+        coords = parse_gps_coords(state.get("gps_coords"))
+        if coords:
+            lat, lng = coords
 
         res = await self.route_agent.plan_route(
             start=ori,
@@ -341,13 +293,13 @@ class TravelPlanWorkflow:
             segment_3 = route_dict.get("segment_3", {})
 
             if segment_1:
-                lines.append(f"📍 第1段：市内交通 → 出发站")
+                lines.append("📍 第1段：市内交通 → 出发站")
                 lines.append(f"  从 {segment_1.get('from', ori)} 到 {segment_1.get('to', '出发站')}")
                 lines.append(f"  距离: {segment_1.get('distance', 0):.1f}km")
                 lines.append(f"  用时: {segment_1.get('duration', 0)}分钟")
 
             if segment_2:
-                lines.append(f"🚄 第2段：火车")
+                lines.append("🚄 第2段：火车")
                 lines.append(f"  从 {segment_2.get('from', '出发站')} 到 {segment_2.get('to', '到达站')}")
                 lines.append(f"  距离: {segment_2.get('distance', 0):.1f}km")
                 lines.append(f"  用时: {segment_2.get('duration', 0)}分钟")
@@ -358,12 +310,12 @@ class TravelPlanWorkflow:
                             lines.append(f"  {dl.strip()}")
 
             if segment_3:
-                lines.append(f"📍 第3段：市内交通 → 目的地")
+                lines.append("📍 第3段：市内交通 → 目的地")
                 lines.append(f"  从 {segment_3.get('from', '到达站')} 到 {segment_3.get('to', dst)}")
                 lines.append(f"  距离: {segment_3.get('distance', 0):.1f}km")
                 lines.append(f"  用时: {segment_3.get('duration', 0)}分钟")
 
-            lines.append(f"📊 总统计")
+            lines.append("📊 总统计")
             if total_distance:
                 lines.append(f"  总距离: {total_distance:.1f}km")
             if total_duration:

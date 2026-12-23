@@ -16,7 +16,7 @@ def _run(coro):
     return asyncio.run(coro)
 
 
-def test_registered_tools_prompts_and_resource():
+def test_registered_tools_prompts_and_resource(require_mcp):
     async def go():
         adapter = get_mcp_adapter()
         async with adapter:
@@ -31,7 +31,7 @@ def test_registered_tools_prompts_and_resource():
     assert "旅游信息质量标准" in resource
 
 
-def test_offline_friendly_tools_and_validation_errors():
+def test_offline_friendly_tools_and_validation_errors(require_mcp):
     async def go():
         adapter = get_mcp_adapter()
         async with adapter:
