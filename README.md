@@ -69,7 +69,7 @@ langgraph_demo
 │   ├── services/                  # route_planner.py 等工具编排逻辑
 │   └── providers/                 # 外部能力适配器
 │       ├── amap/                  # 高德客户端与校验器
-│       └── train12306/            # 12306 适配器 + skill/（技能脚本与车站数据）
+│       └── train12306/            # 12306 适配器 + scripts/（查询脚本）+ data/（车站缓存）
 ├── config/                        # 两层共用：settings.py · logging.py · formatting.py
 ├── data/                          # 运行时数据：memory/（会话 JSON 被忽略）
 ├── web/index.html                 # 前端单页（挂载到 /ui）

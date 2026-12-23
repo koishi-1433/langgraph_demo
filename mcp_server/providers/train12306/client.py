@@ -1,6 +1,6 @@
 """12306 余票查询适配器。
 
-车次与余票数据由 skill/scripts/query.py 以子进程方式获取：
+车次与余票数据由同目录 scripts/query.py 以子进程方式获取：
 1. 异步调用脚本（带超时与重试），避免脚本内的 sys.exit 影响主进程；
 2. 把退出码与 stderr 归一化为 {"error": ...}；
 3. 将脚本输出适配为 train_number / departure_time / seats 等车次结构。
@@ -22,10 +22,10 @@ from mcp_server.providers.amap.validators import InputValidator
 
 logger = logging.getLogger(__name__)
 
-# 内置 12306 技能目录
-_SKILL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skill")
-QUERY_SCRIPT = os.path.join(_SKILL_DIR, "scripts", "query.py")
-STATIONS_FILE = os.path.join(_SKILL_DIR, "data", "stations.json")
+# 12306 脚本与车站数据目录
+_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+QUERY_SCRIPT = os.path.join(_BASE_DIR, "scripts", "query.py")
+STATIONS_FILE = os.path.join(_BASE_DIR, "data", "stations.json")
 
 # 车次坐席字段 -> 技能输出字段（按优先级取第一个有值项）
 _SEAT_FIELD_MAP = {

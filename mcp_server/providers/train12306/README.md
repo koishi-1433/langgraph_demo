@@ -6,6 +6,6 @@
 - `scripts/stations.py`：解析 / 缓存 12306 车站数据（城市名、站名、拼音 → 电报码）
 - `data/stations.json`：技能自带的 7 天车站缓存
 
-调用入口：`mcp_server/providers/train12306/client.py`（`Py12306Client`）。
+调用入口：同目录的 `client.py`（`Py12306Client`）。
 票务字段映射、超时重试、子进程错误处理都在该适配器中完成，请勿直接修改这里的技能脚本，
-以便后续整目录替换为技能新版本。
+以便后续整体替换为技能新版本。
