@@ -92,9 +92,9 @@ class RoutePlanner:
         if enable_train_info:
             try:
                 self.train_client = Py12306Client(cache_enabled=True, timeout=15)
-                print("✅ Py12306Client 火车票查询功能已启用")
+                logger.info("12306 火车票查询功能已启用")
             except Exception as e:
-                print(f"⚠️ Py12306Client 初始化失败: {e}")
+                logger.warning(f"12306 客户端初始化失败: {e}")
                 self.train_client = None
                 self.enable_train_info = False
         else:
